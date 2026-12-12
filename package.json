@@ -1,0 +1,15 @@
+{
+  "name": "grassland-monster-tide",
+  "version": "1.0.0",
+  "description": "草原怪潮 — 2.5D 生存类网页游戏（Three.js + 手写 RFC6455 WebSocket 联机，零依赖零构建）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node tools/check-exports.mjs && node test/simtest.mjs 10 1 && node test/selftest.js",
+    "test:browser": "node test/browser-test.js"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "license": "MIT"
+}

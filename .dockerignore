@@ -1,0 +1,9 @@
+backup-v1
+shots
+*.log
+*.bak.js
+TASK.md
+TASK2.md
+*-task.txt
+test
+tools
