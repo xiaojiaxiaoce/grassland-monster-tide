@@ -165,6 +165,16 @@ export const ENEMIES = [
 ];
 export const E_GRUNT = 0, E_RUNNER = 1, E_TANK = 2, E_RANGED = 3, E_SPLITTER = 4, E_MINI = 5, E_BOSS0 = 6;
 
+/* ------------------------------------------------------------------ 难度（数值可调） */
+// hp 敌人生命 · dmg 敌人伤害 · spawn 刷怪速率与同屏上限 · elite 精英 / Boss 强度 · xp 经验获取 · drop 掉落数量与金币掉率
+export const DIFFS = {
+  normal: { id: 'normal', name: '普通', hp: 1, dmg: 1, spawn: 1, elite: 1, xp: 1, drop: 1 },
+  hard: { id: 'hard', name: '困难', hp: 1.6, dmg: 1.35, spawn: 1.3, elite: 1.5, xp: 1.5, drop: 1.4 },
+  nightmare: { id: 'nightmare', name: '噩梦', hp: 2.6, dmg: 1.8, spawn: 1.7, elite: 2.2, xp: 2.2, drop: 2.0 },
+};
+export const DIFF_ORDER = ['normal', 'hard', 'nightmare'];
+export function diffOf(k) { return DIFFS[k] || DIFFS.normal; }
+
 /* ------------------------------------------------------------------ 卡池 */
 export const CARDS = [];
 const add = (c) => { CARDS.push(c); return c; };
@@ -213,7 +223,7 @@ card('enchant', 'e_poison', '剧毒附魔', '武器命中附加中毒（每秒 3
 // 位移（3）—— 双击屏幕 / 空格 / Shift 触发，见 README
 card('dash', 'd_dash', '寒霜冲刺', '双击屏幕或按空格：向前冲刺，撞伤并冻结路径上的敌人（20×等级 伤害）', 'rare', ['frost'], 'dash', null);
 card('dash', 'd_blink', '炎闪', '双击屏幕或按 Shift：瞬移 7 米，落点爆炸（30×等级 伤害）', 'epic', ['fire'], 'blink', null);
-card('dash', 'd_shadow', '雷影步', '每隔数秒自动冲向敌群，造成 25×等级 雷电伤害', 'rare', ['lightning'], 'bolt', null);
+card('dash', 'd_shadow', '雷影步', '每隔数秒沿移动方向（无输入时沿朝向）自动冲刺，冲刺中无敌；前方近处有敌人时改为反向脱离。路径留下电痕，对穿过的敌人造成 25×等级 雷电伤害', 'rare', ['lightning'], 'bolt', null);
 
 // 防御（5）
 card('defense', 'f_thorns', '毒刺反伤', '受近战伤害时反弹 50%+30%×等级，并使攻击者中毒', 'rare', ['poison'], 'thorn', (s, l) => { s.thorns += 0.5 + 0.3 * l; });
@@ -221,6 +231,17 @@ card('defense', 'f_block', '铁腕格挡', '10% / 级 几率完全格挡一次�
 card('defense', 'f_bulwark', '坚壁', '受到的伤害 -6% / 级', 'common', [], 'shield', (s, l) => { s.dmgTaken *= 1 - 0.06 * l; });
 card('defense', 'f_purify', '净化之火', '受伤时释放火环，清除附近敌弹并击退敌人（15×等级 伤害）', 'epic', ['fire'], 'flame', (s, l) => { s.purify = l; });
 card('defense', 'f_frostarmor', '寒冰护甲', '被近战击中时冻结攻击者 1.5+0.3×等级 秒', 'common', ['frost'], 'snow', (s, l) => { s.frostArmor = l; });
+
+// 复活队友（联机专属，单人不出）——参数表供模拟与卡面共用
+export const REVIVE = {
+  range: 2.6,                    // 引导距离（米）：离开即中断
+  channel: (lv) => 3.0 - 0.3 * (lv - 1),   // 引导时长：1 级 3.0 秒 → 5 级 1.8 秒
+  hpPct: (lv) => 0.3 + 0.1 * lv,            // 复活后恢复生命比例：1 级 40% → 5 级 80%
+  inv: 2,                        // 复活后无敌秒数
+  cooldown: (lv) => 45 - 6 * lv,            // 冷却：1 级 39 秒 → 5 级 15 秒
+  bleed: 30,                     // 倒地后流血倒计时（秒），归零即死亡
+};
+card('defense', 'f_revive', '复活队友', '【联机专属，单人模式不会出现】靠近倒地队友自动引导 3 秒将其复活：队友恢复 40%+10%×等级 生命并无敌 2 秒；引导中自己受伤或离开范围会中断。等级越高：恢复生命更多、引导更短、冷却更短（39→15 秒）。', 'epic', ['frost'], 'cross', (s, l) => { s.reviveMate = l; }, 5);
 
 // 经济（5）
 card('economy', 'c_xp', '博学', '经验获取 +8% / 级', 'common', [], 'book', (s, l) => { s.xpMul += 0.08 * l; });

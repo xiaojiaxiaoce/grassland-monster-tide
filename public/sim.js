@@ -3,7 +3,7 @@
 // 坐标系：地面平面 (x, z)，单位≈米。移动、碰撞、技能范围全部在平面上计算。
 import {
   ARENA, TAU, WEAPONS, EVOS, CARD, CARDS, CHARS, ENEMIES, RARITY, DECOR,
-  E_GRUNT, E_RUNNER, E_MINI, mulberry32, computeStats, weaponStats, xpNeed, cardOf, cardArg,
+  E_GRUNT, E_RUNNER, E_MINI, REVIVE, diffOf, mulberry32, computeStats, weaponStats, xpNeed, cardOf, cardArg,
 } from './data.js';
 
 export const MAX_ENEMIES = 340, MAX_GEMS = 260, MAX_BULLETS = 220, MAX_SHOTS = 160, MAX_ZONES = 48, MAX_SUMMONS = 24;
@@ -45,6 +45,7 @@ export class Sim {
     this.time = 0; this.tick = 0;
     this.hostId = o.hostId;
     this.view = o.view || { hw: 14, hd: 26 };
+    this.diff = diffOf(o.diff);   // 难度：普通 / 困难 / 噩梦（倍率表见 data.js 的 DIFFS）
     this.players = []; this.pm = new Map();
     this.enemies = []; this.em = new Map(); this.bullets = []; this.gems = []; this.shots = []; this.zones = []; this.summons = [];
     this.grid = new Map();
@@ -67,8 +68,8 @@ export class Sim {
       id: d.id, name: d.name || '幸存者', char: ci, isHost: d.id === this.hostId,
       x: 0, z: 0, mx: 0, mz: 0, fx: 1, fz: 0, lastIn: 0,
       hp: 100, maxHp: 100, shield: 0, shieldT: 0, cards: {}, weapons: [], st: null, revLeft: 0,
-      alive: true, downT: 0, inv: 2, choosing: false, offer: null, offerT: 0, pending: 0, chestLuck: 0, rerolls: 3,
-      dashT: 0, dashCd: 0, dashDx: 0, dashDz: 0, dashDmg: 0, dashElem: 'phys', blinkCd: 0, shadowT: 3, purifyT: 0, bleedAcc: 0,
+      alive: true, dead: false, downT: 0, inv: 2, choosing: false, offer: null, offerT: 0, pending: 0, chestLuck: 0, rerolls: 3, revCd: 0, chT: 0, chId: 0,
+      dashT: 0, dashCd: 0, dashCdMax: 0, dashDx: 0, dashDz: 0, dashDmg: 0, dashElem: 'phys', dashTx: 0, dashTz: 0, blinkCd: 0, blinkCdMax: 0, shadowT: 3, shadowTMax: 3, purifyT: 0, bleedAcc: 0,
       dmg: 0, kills: 0, gone: false, ver: 0,
     };
     this.players = this.players.filter((q) => q.id !== d.id);   // 重连：去掉掉线时的旧条目
@@ -181,11 +182,11 @@ export class Sim {
   /* ------------------------------------------------------------ 刷怪 */
   spawn(type, x, z, elite, hpMul) {
     if (this.enemies.length >= MAX_ENEMIES) return null;
-    const d = ENEMIES[type], m = this.time / 60;
-    const hp = d.hp * (1 + 0.35 * m + 0.03 * m * m) * this.curse.hp * (elite ? 8 : 1) * (hpMul || 1);
+    const d = ENEMIES[type], m = this.time / 60, D = this.diff, k = elite || d.boss ? D.elite : 1;   // k：精英 / Boss 额外强度
+    const hp = d.hp * (1 + 0.35 * m + 0.03 * m * m) * this.curse.hp * (elite ? 8 : 1) * (hpMul || 1) * D.hp * k;
     const E = {
       id: this.eid++, type, x, z, hp, maxHp: hp, spd: d.spd * Math.min(1.6, 1 + 0.025 * m) * (0.9 + this.rnd() * 0.2),
-      dmg: d.dmg * (1 + 0.12 * m) * (elite ? 1.8 : 1), r: d.r * (elite ? 1.6 : 1), elite: elite ? 1 : 0, boss: d.boss ? 1 : 0, dead: false, age: 0,
+      dmg: d.dmg * (1 + 0.12 * m) * (elite ? 1.8 : 1) * D.dmg * k, r: d.r * (elite ? 1.6 : 1), elite: elite ? 1 : 0, boss: d.boss ? 1 : 0, dead: false, age: 0,
       atkT: 0, shT: 1 + this.rnd() * 2, tg: 0, tgT: 0, skT: 3 + this.rnd() * 2, sk: 0, sx: 0, sz: 0, n: 0,
       burnT: 0, burnD: 0, poiT: 0, poiD: 0, slowT: 0, slowA: 0, frzT: 0, stunT: 0, dotAcc: 0, dotT: 0,
       swT: 0, lzT: 0, dsT: 0, numT: 0, numAcc: 0, by: null,
@@ -209,8 +210,8 @@ export class Sim {
   director(dt) {
     const m = this.time / 60;
     if (!this.targets().length) return;
-    const cap = Math.min(MAX_ENEMIES, 50 + 22 * m);
-    this.spawnAcc += Math.min(34, 1.6 + 1.25 * m) * this.curse.count * dt;
+    const cap = Math.min(MAX_ENEMIES, (50 + 22 * m) * this.diff.spawn);                          // 同屏密度
+    this.spawnAcc += Math.min(34, 1.6 + 1.25 * m) * this.curse.count * this.diff.spawn * dt;   // 刷怪速率
     while (this.spawnAcc >= 1) {
       this.spawnAcc -= 1;
       const P = this.pickT();
@@ -232,7 +233,7 @@ export class Sim {
 
   surge(m) {
     const P = this.pickT(); if (!P) return;
-    const n = Math.min(60, 14 + 2 * m), off = this.rnd() * TAU;
+    const n = Math.min(60, 14 + 2 * m) * this.diff.spawn, off = this.rnd() * TAU;
     for (let i = 0; i < n; i++) {
       const a = off + (i * TAU) / n;
       this.spawn(this.rnd() < 0.6 ? E_RUNNER : E_GRUNT, clamp(P.x + Math.cos(a) * 26, -ARENA + 1, ARENA - 1), clamp(P.z + Math.sin(a) * 26, -ARENA + 1, ARENA - 1), 0);
@@ -300,18 +301,18 @@ export class Sim {
     if (E.dead) return;
     E.dead = true; this.kills++; P.kills++;
     if (E.numAcc >= 1) this.emit([0, r1(E.x), r1(E.z), Math.round(E.numAcc), 0]);
-    const d = ENEMIES[E.type], st = P.st;
+    const d = ENEMIES[E.type], st = P.st, D = this.diff;
     this.emit([3, r1(E.x), r1(E.z), E.type, E.elite ? 1.6 : 1]);
     if (E.boss) {
       this.emit([13, 4]); this.drop(E.x, E.z, -2); this.boss = null;
-      for (let i = 0; i < 8; i++) this.drop(E.x + (this.rnd() - 0.5) * 5, E.z + (this.rnd() - 0.5) * 5, 10);
+      for (let i = Math.round(8 * D.drop); i > 0; i--) this.drop(E.x + (this.rnd() - 0.5) * 5, E.z + (this.rnd() - 0.5) * 5, 10);
       if (E.type === 9) { this.win = true; this.over = true; this.emit([13, 3]); }
     } else if (E.elite) {
       this.drop(E.x, E.z, -2);
-      for (let i = 0; i < 5; i++) this.drop(E.x + (this.rnd() - 0.5) * 3, E.z + (this.rnd() - 0.5) * 3, 5);
+      for (let i = Math.round(5 * D.drop); i > 0; i--) this.drop(E.x + (this.rnd() - 0.5) * 3, E.z + (this.rnd() - 0.5) * 3, 5);
     } else this.drop(E.x, E.z, d.xp);
-    if (this.rnd() < 0.006) this.drop(E.x, E.z, -1);
-    if (this.rnd() < 0.02 + 0.04 * st.gold) this.drop(E.x, E.z, -3);
+    if (this.rnd() < 0.006 * D.drop) this.drop(E.x, E.z, -1);
+    if (this.rnd() < Math.min(1, (0.02 + 0.04 * st.gold) * D.drop)) this.drop(E.x, E.z, -3);
     if (d.split) for (let i = 0; i < d.split; i++) { const a = this.rnd() * TAU; this.spawn(E_MINI, E.x + Math.cos(a) * 0.8, E.z + Math.sin(a) * 0.8, 0); }
     const by = E.by || P;
     if (E.burnT > 0 && st.burnBoom) {
@@ -322,10 +323,11 @@ export class Sim {
   }
 
   hurtPlayer(P, dmg, src) {
-    if (!P.alive || P.inv > 0 || P.choosing || P.gone || this.over) return false;
+    if (!P.alive || P.inv > 0 || P.dashT > 0 || P.choosing || P.gone || this.over) return false;   // 冲刺中无敌：不结算接触/弹幕伤害
     const st = P.st;
     if (st.dodge > 0 && this.rnd() < st.dodge) { this.emit([16, r1(P.x), r1(P.z), 2]); return false; }
     if (st.block > 0 && this.rnd() < st.block) { this.emit([16, r1(P.x), r1(P.z), 0]); return false; }
+    if (P.chT > 0) { P.chT = 0; P.chId = 0; }   // 引导复活时挨打（未闪避 / 未格挡）→ 中断，进度清零
     dmg *= st.dmgTaken;
     if (P.shield > 0) {
       const a = Math.min(P.shield, dmg); P.shield -= a; dmg -= a;
@@ -347,11 +349,11 @@ export class Sim {
   }
 
   down(P) {
-    P.hp = 0;
+    P.hp = 0; P.chT = 0; P.chId = 0; P.dashT = 0;
     if (P.revLeft > 0) { P.revLeft--; P.hp = P.maxHp; P.inv = 2.5; this.emit([15, P.id, r1(P.x), r1(P.z)]); return; }
-    P.alive = false;
-    if (this.players.some((q) => q !== P && !q.gone && q.alive)) { P.downT = 15; this.emit([16, r1(P.x), r1(P.z), 4]); }
-    else { P.downT = 1e9; this.over = true; this.emit([13, 5]); }
+    P.alive = false; P.shield = 0;
+    if (this.players.some((q) => q !== P && !q.gone && q.alive)) { P.dead = false; P.downT = REVIVE.bleed; this.emit([16, r1(P.x), r1(P.z), 4]); }   // 倒地：开始 30 秒流血倒计时，可被「复活队友」救起
+    else { P.dead = true; P.downT = 0; this.over = true; this.emit([13, 5]); }   // 全员倒地 / 阵亡 → 游戏结束
   }
 
   /* ------------------------------------------------------------ 掉落与经验 */
@@ -368,7 +370,7 @@ export class Sim {
   }
 
   addXp(v) {
-    this.xp += v;
+    this.xp += v * this.diff.xp;
     while (this.xp >= this.need) {
       this.xp -= this.need; this.level++; this.need = xpNeed(this.level);
       for (const P of this.players) if (!P.gone && P.alive) { P.pending++; this.emit([6, P.id, r1(P.x), r1(P.z)]); }
@@ -385,8 +387,10 @@ export class Sim {
     }
     const nPass = Object.keys(P.cards).filter((k) => CARD[k] && CARD[k].cat === 'passive').length;
     const nW = P.weapons.length;
+    const solo = this.players.filter((q) => !q.gone).length < 2;   // 「复活队友」联机专属：单人不出
     for (const c of CARDS) {
       if (c.cat === 'evo') continue;
+      if (c.id === 'f_revive' && solo) continue;
       let w = RARITY[c.rarity].w * (c.rarity === 'common' ? 1 : 1 + luck);
       if (c.weapon) {
         const ww = P.weapons.find((x) => x.id === c.weapon);
@@ -442,7 +446,8 @@ export class Sim {
   /* ------------------------------------------------------------ 位移 */
   startDash(P, dx, dz, dmg, elem) {
     P.dashT = 0.17; P.dashDx = dx; P.dashDz = dz; P.dashDmg = dmg; P.dashElem = elem; P.fx = dx; P.fz = dz;
-    P.inv = Math.max(P.inv, 0.3);
+    P.dashTx = P.x; P.dashTz = P.z;                       // 雷影步电痕的起点
+    P.inv = Math.max(P.inv, P.dashT + 0.1);               // 冲刺全程无敌（含收尾缓冲）
     this.emit([12, P.id, r1(P.x), r1(P.z), r1(P.x + dx * 7), r1(P.z + dz * 7)]);
   }
   dash(pid, kind) {
@@ -451,10 +456,10 @@ export class Sim {
     if (l > 0.1) { dx /= l; dz /= l; } else { dx = P.fx; dz = P.fz; }
     const st = P.st;
     if (kind === 0 && P.cards.d_dash && P.dashCd <= 0) {
-      const lv = P.cards.d_dash; P.dashCd = Math.max(1.2, 4.5 - 0.4 * lv) * st.cd;
+      const lv = P.cards.d_dash; P.dashCd = P.dashCdMax = Math.max(1.2, 4.5 - 0.4 * lv) * st.cd;
       this.startDash(P, dx, dz, 20 * lv * st.might, 'frost');
     } else if (kind === 1 && P.cards.d_blink && P.blinkCd <= 0) {
-      const lv = P.cards.d_blink; P.blinkCd = Math.max(2, 7 - 0.6 * lv) * st.cd;
+      const lv = P.cards.d_blink; P.blinkCd = P.blinkCdMax = Math.max(2, 7 - 0.6 * lv) * st.cd;
       P.x = clamp(P.x + dx * 7, -ARENA + 0.6, ARENA - 0.6); P.z = clamp(P.z + dz * 7, -ARENA + 0.6, ARENA - 0.6);
       P.inv = Math.max(P.inv, 0.4);
       this.emit([12, P.id, r1(P.x - dx * 7), r1(P.z - dz * 7), r1(P.x), r1(P.z)]);
@@ -579,6 +584,26 @@ export class Sim {
     this.enemies.length = j;
   }
 
+  /* 复活队友：靠近倒地（流血中）的队友自动引导；引导中自己挨打或走出范围即中断重来，成功后进入冷却 */
+  stepRevive(P, dt) {
+    const lv = P.st.reviveMate || 0;
+    if (!lv || P.revCd > 0) { P.chT = 0; P.chId = 0; return; }
+    let T = P.chId ? this.pm.get(P.chId) : null;
+    if (!T || T.alive || T.dead || T.gone) {
+      T = null; P.chT = 0; P.chId = 0;
+      for (const q of this.players) if (q !== P && !q.gone && !q.alive && !q.dead && Math.hypot(q.x - P.x, q.z - P.z) <= REVIVE.range) { T = q; break; }
+      if (!T) return;
+      P.chId = T.id;
+    }
+    if (Math.hypot(T.x - P.x, T.z - P.z) > REVIVE.range) { P.chT = 0; P.chId = 0; return; }   // 走远：中断
+    P.chT += dt;
+    if (P.chT >= REVIVE.channel(lv)) {
+      T.alive = true; T.dead = false; T.downT = 0; T.hp = Math.max(1, Math.round(T.maxHp * REVIVE.hpPct(lv))); T.inv = REVIVE.inv;
+      P.chT = 0; P.chId = 0; P.revCd = REVIVE.cooldown(lv);
+      this.emit([15, T.id, r1(T.x), r1(T.z)]);
+    }
+  }
+
   stepPlayers(dt) {
     for (const P of this.players) {
       if (P.gone) continue;
@@ -586,14 +611,16 @@ export class Sim {
       if (P.dashCd > 0) P.dashCd -= dt;
       if (P.blinkCd > 0) P.blinkCd -= dt;
       if (P.purifyT > 0) P.purifyT -= dt;
+      if (P.revCd > 0) P.revCd -= dt;
       if (!P.alive) {
-        if (P.downT < 1e8 && this.players.some((q) => q !== P && !q.gone && q.alive)) {
+        if (!P.dead) {   // 倒地：流血倒计时，归零即阵亡（只有「复活队友」能救起）
           P.downT -= dt;
-          if (P.downT <= 0) { P.alive = true; P.hp = Math.round(P.maxHp * 0.5); P.inv = 2; this.emit([15, P.id, r1(P.x), r1(P.z)]); }
+          if (P.downT <= 0) { P.downT = 0; P.dead = true; this.emit([16, r1(P.x), r1(P.z), 5]); }
         }
         continue;
       }
-      if (P.choosing) { P.offerT -= dt; if (P.offerT <= 0) this.pick(P.id, 0); continue; }
+      if (P.choosing) { P.chT = 0; P.chId = 0; P.offerT -= dt; if (P.offerT <= 0) this.pick(P.id, 0); continue; }
+      this.stepRevive(P, dt);
       if (!P.isHost && this.time - P.lastIn > 0.6) { P.mx = 0; P.mz = 0; }
       const st = P.st;
       if (P.dashT > 0) {
@@ -603,6 +630,14 @@ export class Sim {
           this.hurt(E, P.dashDmg, P, P.dashElem, { kb: 2 });
           if (P.dashElem === 'frost' && !E.boss) E.frzT = Math.max(E.frzT, 1);
         });
+        if (P.dashElem === 'lightning') {           // 雷影步：沿途留下电痕，对穿过的敌人再结算一次雷伤
+          this.emit([1, r1(P.dashTx), r1(P.dashTz), r1(P.x), r1(P.z)]);
+          P.dashTx = P.x; P.dashTz = P.z;
+          this.near(P.x, P.z, 1.6, (E) => {
+            if (this.time < (E.trT || 0)) return; E.trT = this.time + 0.5;   // 电痕独立结算：同一次冲刺对同一敌人只电一次
+            this.hurt(E, P.dashDmg, P, 'lightning', { kb: 1 });
+          });
+        }
       } else {
         const l = Math.hypot(P.mx, P.mz);
         if (l > 0.05) { const k = 1 / Math.max(1, l); P.x += P.mx * k * st.speed * dt; P.z += P.mz * k * st.speed * dt; P.fx = P.mx / l; P.fz = P.mz / l; }
@@ -618,12 +653,19 @@ export class Sim {
       if (P.cards.d_shadow) {
         P.shadowT -= dt;
         if (P.shadowT <= 0) {
-          const E = this.nearest(P.x, P.z, 9);
-          if (E) { const lv = P.cards.d_shadow, d = Math.hypot(E.x - P.x, E.z - P.z) || 1; P.shadowT = (6 - 0.5 * lv) * st.cd; this.startDash(P, (E.x - P.x) / d, (E.z - P.z) / d, 25 * lv * st.might, 'lightning'); }
-          else P.shadowT = 0.3;
+          const lv = P.cards.d_shadow, E = this.nearest(P.x, P.z, 9);
+          let dx = P.mx, dz = P.mz; const l = Math.hypot(dx, dz);
+          if (l > 0.1) { dx /= l; dz /= l; } else { dx = P.fx; dz = P.fz; }   // 有输入按输入方向，无输入按朝向
+          if (E) {
+            const ex = (E.x - P.x), ez = (E.z - P.z), d = Math.hypot(ex, ez) || 1, ahead = (ex * dx + ez * dz) / d;
+            // 正前方近处有敌人（或已贴脸）：改为反向脱离，绝不冲进人堆
+            if (d < 2.6 || (d < 5 && ahead > 0.55)) { dx = -ex / d; dz = -ez / d; }
+            P.shadowT = P.shadowTMax = (6 - 0.5 * lv) * st.cd;
+            this.startDash(P, dx, dz, 25 * lv * st.might, 'lightning');
+          } else P.shadowT = 0.3;
         }
       }
-      for (const w of P.weapons) WTICK[w.id](this, P, w, weaponStats(w, st), dt);
+      for (const w of P.weapons) { const s = weaponStats(w, st); w.cdMax = s.cd; w.cd = w.t > 0 ? w.t : 0; WTICK[w.id](this, P, w, s, dt); }
     }
   }
 
@@ -697,7 +739,7 @@ export class Sim {
 
   bullet(x, z, a, sp, dmg, kind) {
     if (this.bullets.length >= MAX_BULLETS) return;
-    this.bullets.push({ x, z, vx: Math.cos(a) * sp, vz: Math.sin(a) * sp, dmg, r: kind ? 0.45 : 0.35, life: 4, kind });
+    this.bullets.push({ x, z, vx: Math.cos(a) * sp, vz: Math.sin(a) * sp, dmg: dmg * this.diff.dmg * (kind ? this.diff.elite : 1), r: kind ? 0.45 : 0.35, life: 4, kind });   // kind 1 = Boss 弹幕，另吃精英 / Boss 强度
   }
 
   stepBullets(dt) {
@@ -737,7 +779,7 @@ export class Sim {
     for (const p of this.players) {
       if (p.gone) continue;
       a[n] = p.id; a[n + 1] = p.x; a[n + 2] = p.z; a[n + 3] = p.hp; a[n + 4] = p.maxHp; a[n + 5] = p.shield;
-      a[n + 6] = (p.alive ? 1 : 0) | (p.choosing ? 2 : 0) | (p.dashT > 0 ? 4 : 0) | (p.shield > 0 ? 8 : 0) | (p.inv > 0 ? 16 : 0);
+      a[n + 6] = pflags(p);
       a[n + 7] = Math.atan2(p.fz, p.fx); a[n + 8] = p.st.speed; a[n + 9] = p.char; n += 10;
     }
     F.nP = n / 10;
@@ -769,7 +811,7 @@ export class Sim {
   }
 
   snapshot() {
-    const q = (v) => Math.round(v * 10);
+    const q = (v) => Math.round(v * 100) / 100;   // 快照坐标保留两位小数（1 厘米精度）
     const H = this.pm.get(this.hostId);
     const s = {
       t: 's', k: this.tick, ms: Math.round(this.time * 1000),
@@ -789,32 +831,43 @@ export class Sim {
   }
 }
 
-function pflags(p) { return (p.alive ? 1 : 0) | (p.choosing ? 2 : 0) | (p.dashT > 0 ? 4 : 0) | (p.shield > 0 ? 8 : 0) | (p.inv > 0 ? 16 : 0); }
+/* 玩家状态位（主机帧与网络快照共用，客户端靠它显示倒地倒计时与引导进度）：
+   bit0 存活 · bit1 选卡 · bit2 冲刺 · bit3 护盾 · bit4 无敌 · bit5 倒地流血（可救）· bit6 正在引导复活
+   bit8–14 引导进度 0–99（%）· bit16–21 流血剩余秒数 0–63 —— 倒地状态与倒计时随 flags 一起发给客户端 */
+export const PF_BLEED = 32, PF_CHANNEL = 64;
+export const pfDownT = (f) => (f >> 16) & 63;
+export const pfChan = (f) => (f >> 8) & 127;
+function pflags(p) {
+  let f = (p.alive ? 1 : 0) | (p.choosing ? 2 : 0) | (p.dashT > 0 ? 4 : 0) | (p.shield > 0 ? 8 : 0) | (p.inv > 0 ? 16 : 0);
+  if (!p.alive && !p.dead) f |= PF_BLEED | (clamp(Math.ceil(p.downT), 0, 63) << 16);
+  else if (p.chT > 0) f |= PF_CHANNEL | (clamp(Math.floor((p.chT / REVIVE.channel(p.st.reviveMate || 1)) * 100), 1, 99) << 8);
+  return f;
+}
 function eflags(E) { return (E.elite ? 1 : 0) | (E.boss ? 2 : 0) | (E.frzT > 0 ? 4 : 0) | (E.slowT > 0 ? 8 : 0) | (E.burnT > 0 ? 16 : 0) | (E.poiT > 0 ? 32 : 0) | (E.stunT > 0 ? 64 : 0); }
 
 /* 客户端把快照解码进帧缓冲（主机渲染与客户端渲染走同一条路径） */
 export function decodeSnapshot(m, F) {
   F.ms = m.ms; F.ps = m.ps; F.go = m.go; F.lv[0] = m.lv[0]; F.lv[1] = m.lv[1]; F.lv[2] = m.lv[2]; F.kl = m.kl; F.gd = m.gd || 0; F.bo = m.bo || null;
   let a = buf(F, 'P', m.P.length, 10), n = 0;
-  for (const p of m.P) { a[n] = p[0]; a[n + 1] = p[1] / 10; a[n + 2] = p[2] / 10; a[n + 3] = p[3]; a[n + 4] = p[4]; a[n + 5] = p[5]; a[n + 6] = p[6]; a[n + 7] = p[7] / 100; a[n + 8] = p[8] / 10; a[n + 9] = p[9]; n += 10; }
+  for (const p of m.P) { a[n] = p[0]; a[n + 1] = p[1]; a[n + 2] = p[2]; a[n + 3] = p[3]; a[n + 4] = p[4]; a[n + 5] = p[5]; a[n + 6] = p[6]; a[n + 7] = p[7] / 100; a[n + 8] = p[8] / 10; a[n + 9] = p[9]; n += 10; }
   F.nP = m.P.length;
   a = buf(F, 'E', m.E.length, 6); n = 0;
-  for (const e of m.E) { a[n] = e[0]; a[n + 1] = e[1]; a[n + 2] = e[2] / 10; a[n + 3] = e[3] / 10; a[n + 4] = e[4]; a[n + 5] = e[5]; n += 6; }
+  for (const e of m.E) { a[n] = e[0]; a[n + 1] = e[1]; a[n + 2] = e[2]; a[n + 3] = e[3]; a[n + 4] = e[4]; a[n + 5] = e[5]; n += 6; }
   F.nE = m.E.length;
   a = buf(F, 'B', m.B.length, 5); n = 0;
-  for (const b of m.B) { a[n] = b[0] / 10; a[n + 1] = b[1] / 10; a[n + 2] = b[2] / 10; a[n + 3] = b[3] / 10; a[n + 4] = b[4]; n += 5; }
+  for (const b of m.B) { a[n] = b[0]; a[n + 1] = b[1]; a[n + 2] = b[2]; a[n + 3] = b[3]; a[n + 4] = b[4]; n += 5; }
   F.nB = m.B.length;
   a = buf(F, 'G', m.G.length, 3); n = 0;
-  for (const g of m.G) { a[n] = g[0] / 10; a[n + 1] = g[1] / 10; a[n + 2] = g[2]; n += 3; }
+  for (const g of m.G) { a[n] = g[0]; a[n + 1] = g[1]; a[n + 2] = g[2]; n += 3; }
   F.nG = m.G.length;
   a = buf(F, 'J', m.J.length, 6); n = 0;
-  for (const j of m.J) { a[n] = j[0]; a[n + 1] = j[1] / 10; a[n + 2] = j[2] / 10; a[n + 3] = j[3] / 10; a[n + 4] = j[4] / 10; a[n + 5] = j[5] / 10; n += 6; }
+  for (const j of m.J) { a[n] = j[0]; a[n + 1] = j[1]; a[n + 2] = j[2]; a[n + 3] = j[3]; a[n + 4] = j[4]; a[n + 5] = j[5]; n += 6; }
   F.nJ = m.J.length;
   a = buf(F, 'Z', m.Z.length, 5); n = 0;
-  for (const z of m.Z) { a[n] = z[0]; a[n + 1] = z[1] / 10; a[n + 2] = z[2] / 10; a[n + 3] = z[3] / 10; a[n + 4] = z[4] / 100; n += 5; }
+  for (const z of m.Z) { a[n] = z[0]; a[n + 1] = z[1]; a[n + 2] = z[2]; a[n + 3] = z[3]; a[n + 4] = z[4] / 100; n += 5; }
   F.nZ = m.Z.length;
   a = buf(F, 'U', m.U.length, 6); n = 0;
-  for (const u of m.U) { a[n] = u[0]; a[n + 1] = u[1]; a[n + 2] = u[2] / 10; a[n + 3] = u[3] / 10; a[n + 4] = u[4] / 100; a[n + 5] = u[5]; n += 6; }
+  for (const u of m.U) { a[n] = u[0]; a[n + 1] = u[1]; a[n + 2] = u[2]; a[n + 3] = u[3]; a[n + 4] = u[4] / 100; a[n + 5] = u[5]; n += 6; }
   F.nU = m.U.length;
   F.F = m.F || [];
   return F;

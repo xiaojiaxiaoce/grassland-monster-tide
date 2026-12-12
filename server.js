@@ -97,7 +97,7 @@ function roomInfo(room) {
   for (const p of room.players.values()) {
     players.push({ id: p.id, name: p.name, char: p.char, ready: p.ready, on: p.on });
   }
-  return { t: 'room', code: room.code, host: room.host, started: room.started, players };
+  return { t: 'room', code: room.code, host: room.host, started: room.started, diff: room.diff || 'normal', players };
 }
 
 function sendRoom(room, msg, except) {
@@ -304,7 +304,7 @@ class Conn {
         if (rooms.size >= MAX_ROOMS) return this.send({ t: 'err', m: '服务器房间已满' });
         const code = makeCode();
         if (!code) return this.send({ t: 'err', m: '无法生成房间码' });
-        const room = { code, host: this.id, started: false, players: new Map() };
+        const room = { code, host: this.id, started: false, diff: 'normal', players: new Map() };
         room.players.set(this.id, { id: this.id, name: cleanName(m.name), char: 0, ready: true, on: true, conn: this, discAt: 0, token: this.token });
         rooms.set(code, room);
         this.room = room;
@@ -346,6 +346,7 @@ class Conn {
         if (m.name != null) p.name = cleanName(m.name);
         if (m.char != null) p.char = Math.max(0, Math.min(15, Math.floor(Number(m.char) || 0)));
         if (m.ready != null) p.ready = !!m.ready;
+        if (m.diff != null && room.host === this.id) room.diff = m.diff === 'hard' || m.diff === 'nightmare' ? m.diff : 'normal';   // 难度只有房主能改，改后整间同步
         sendRoom(room, roomInfo(room));
         break;
       }
@@ -355,7 +356,7 @@ class Conn {
         room.started = true;
         const players = [];
         for (const p of room.players.values()) players.push({ id: p.id, name: p.name, char: p.char });
-        sendRoom(room, { t: 'start', players, seed: crypto.randomBytes(4).readUInt32BE(0) });
+        sendRoom(room, { t: 'start', players, seed: crypto.randomBytes(4).readUInt32BE(0), diff: room.diff || 'normal' });
         break;
       }
       case 'relay': {            // 房主 -> 其他所有人（快照、构筑、选卡）
@@ -369,6 +370,19 @@ class Conn {
         if (!room || !room.started || !m.d) return;
         const host = room.players.get(room.host);
         if (host && host.conn && host.conn.open) host.conn.send({ t: 'act', from: this.id, d: m.d });
+        break;
+      }
+      case 'rtc': {              // 语音信令（offer / answer / ICE）：只在同一房间内点对点转发
+        const room = this.room;
+        const to = Number(m.to) | 0;
+        if (!room || !m.data || typeof m.data !== 'object' || to === this.id) return;
+        const me = room.players.get(this.id);
+        if (!me || !me.on) return;                                         // 发送者必须是本房间的在线成员
+        const k = m.data.k;
+        if (k !== 'o' && k !== 'a' && k !== 'c') return;                 // 只放行 offer / answer / candidate
+        const p = room.players.get(to);
+        if (!p || !p.on || !p.conn || !p.conn.open) return;              // 目标不在本房间或已掉线：直接丢弃
+        p.conn.send({ t: 'rtc', from: this.id, data: m.data });
         break;
       }
       case 'again': {            // 房主结束一局后回到大厅

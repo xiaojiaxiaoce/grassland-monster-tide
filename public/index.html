@@ -60,7 +60,7 @@ input, select { font: inherit; color: inherit; }
 #knob { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff, #c9ecbb 55%, #4c9a36); box-shadow: 0 2px 8px rgba(20, 50, 10, .4); }
 
 /* HUD：浅色半透明底 + 深色字 */
-#hud { position: absolute; inset: 0; pointer-events: none; color: var(--ink); }
+#hud { position: absolute; inset: 0; z-index: 0; pointer-events: none; color: var(--ink); } /* z-index 建立独立层叠上下文：按钮内的冷却遮罩 / 秒数不会盖到选卡、暂停面板之上 */
 #xp { position: absolute; left: 0; right: 0; top: 0; height: calc(9px + var(--st)); background: rgba(255, 255, 255, .6); box-shadow: 0 1px 2px rgba(20, 50, 10, .18); }
 #xpf { height: 100%; width: 0; background: linear-gradient(90deg, #2b8fe0, var(--sky)); transition: width .15s; }
 #top { position: absolute; left: calc(10px + var(--sl)); right: calc(10px + var(--sr)); top: calc(15px + var(--st)); display: flex; align-items: flex-start; gap: 10px; }
@@ -86,11 +86,61 @@ input, select { font: inherit; color: inherit; }
 #banner.red { color: #b3202e; }
 @keyframes ban { 0% { opacity: 0; letter-spacing: .7em; } 15% { opacity: 1; letter-spacing: .25em; } 75% { opacity: 1; } 100% { opacity: 0; } }
 #net { position: absolute; left: calc(8px + var(--sl)); bottom: calc(6px + var(--sb)); font-size: 10px; font-weight: 600; color: var(--ink); text-shadow: 0 0 4px #fff; }
+#ping { position: absolute; left: calc(8px + var(--sl)); bottom: calc(22px + var(--sb)); display: flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; color: var(--ink); text-shadow: 0 0 4px #fff; }
+#ping i { width: 8px; height: 8px; border-radius: 50%; background: #9aa3b2; }
+#ping i.q0 { background: #2fae2a; box-shadow: 0 0 0 3px rgba(47, 174, 42, .25); }
+#ping i.q1 { background: #e9a91c; box-shadow: 0 0 0 3px rgba(233, 169, 28, .25); }
+#ping i.q2 { background: #e23c4a; box-shadow: 0 0 0 3px rgba(226, 60, 74, .25); }
 #note { position: absolute; left: 50%; bottom: calc(96px + var(--sb)); transform: translateX(-50%); padding: 6px 14px; background: var(--card); border: 1px solid transparent; border-radius: var(--r); box-shadow: var(--sh2); font-size: 13px; white-space: nowrap; }
-#acts { position: absolute; right: calc(14px + var(--sr)); bottom: calc(18px + var(--sb)); display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
-.act { pointer-events: auto; width: 66px; height: 66px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff, #eaf6e3 70%); border: 2px solid var(--grass); box-shadow: var(--sh2); font-size: 13px; font-weight: 700; color: var(--ink); position: relative; overflow: hidden; touch-action: none; }
-.act.cd { border-color: var(--hair); box-shadow: var(--sh1); color: var(--mute); }
-.act i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: rgba(27, 42, 18, .32); pointer-events: none; }
+/* 主动技能按钮：右侧竖排（拇指热区），60px + 14px 间距防误触；按钮面用生成图标，冷却 = 扇形扫描 + 秒数，就绪时脉冲 */
+#acts { position: absolute; right: calc(14px + var(--sr)); bottom: calc(22px + var(--sb)); display: flex; flex-direction: column; align-items: center; gap: 14px; pointer-events: none; }
+.act { --c: var(--grass); --f: 0; pointer-events: auto; position: relative; width: 60px; height: 60px; padding: 0; border-radius: 50%; overflow: hidden; background: rgba(20, 34, 14, .6); border: 2px solid color-mix(in srgb, var(--c) 80%, #fff); box-shadow: var(--sh2), 0 0 12px -2px color-mix(in srgb, var(--c) 70%, transparent); touch-action: none; -webkit-tap-highlight-color: transparent; }
+.act .gl { position: absolute; inset: 0; display: grid; place-items: center; font-size: 20px; font-weight: 800; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, .55); }
+.act .icimg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.act .gl .g { font-style: normal; }
+.act::before { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: 50%; background: conic-gradient(rgba(8, 14, 6, .62) calc(var(--f) * 1turn), transparent 0); pointer-events: none; }
+.act .sec { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; font-size: 19px; font-weight: 800; color: #fff; text-shadow: 0 0 4px #000, 0 1px 2px rgba(0, 0, 0, .85); pointer-events: none; }
+.act.cd { border-color: rgba(255, 255, 255, .5); box-shadow: var(--sh1); }
+.act.cd .gl { filter: saturate(.5) brightness(.78); }
+.act.auto { pointer-events: none; border-style: dashed; }
+.act.auto::after { content: "自动"; position: absolute; left: 50%; bottom: 4px; z-index: 3; transform: translateX(-50%); font-size: 9px; font-weight: 800; letter-spacing: .06em; color: #fff; text-shadow: 0 0 3px #000, 0 1px 1px rgba(0, 0, 0, .9); pointer-events: none; }
+.act.rdy { animation: skrdy .75s ease-out 1; }
+
+/* 顶部冷却区：只保留右上角一排半透明小武器图标（主动技能改由右侧按钮承担，避免重复），指针不拦截 */
+#skhud { position: absolute; right: calc(10px + var(--sr)); top: calc(100px + var(--st)); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }
+#skrow { display: none; } /* 主动技能已移到右侧按钮 */
+/* 主动 / 位移技能：外圈 23px = 内盘 18px + 内边距 4px + 边框 1px（同心圆角） */
+.ski { --c: var(--grass); --f: 0; position: relative; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; background: var(--card); border: 1px solid oklch(0 0 0 / 0.1); box-shadow: var(--sh1); }
+.ski::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(rgba(27, 42, 18, .42) calc(var(--f) * 1turn), transparent 0); pointer-events: none; }
+.ski .gl, #psk .gl { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-size: 15px; font-weight: 800; color: #fff; background: linear-gradient(160deg, color-mix(in srgb, var(--c) 78%, #fff), color-mix(in srgb, var(--c) 72%, #1b2a12)); border: 1px solid oklch(0 0 0 / 0.1); box-shadow: var(--sh1); text-shadow: 0 1px 1px rgba(0, 0, 0, .28); }
+.ski .sec { position: absolute; inset: 0; display: grid; place-items: center; font-size: 15px; font-weight: 800; color: #fff; text-shadow: var(--halo); }
+.ski.rdy { animation: skrdy .75s ease-out 1; }
+@keyframes skrdy { 0% { transform: scale(1); box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 70%, transparent), var(--sh1); } 35% { transform: scale(1.14); box-shadow: 0 0 0 7px color-mix(in srgb, var(--c) 0%, transparent), 0 0 18px 3px color-mix(in srgb, var(--c) 65%, transparent), var(--sh2); } 100% { transform: scale(1); box-shadow: 0 0 0 0 transparent, var(--sh1); } }
+/* 武器：小图标 + 细冷却条；外框 15px = 图标 9px + 内边距 5px + 边框 1px */
+#skhud .skws { display: flex; align-items: center; gap: 4px; padding: 4px; background: rgba(255, 255, 255, .3); border: 1px solid rgba(255, 255, 255, .4); border-radius: 13px; }
+.skw { --c: var(--sky); --f: 0; position: relative; width: 26px; height: 26px; border-radius: 8px; opacity: .92; display: grid; place-items: center; overflow: hidden; font-size: 13px; font-weight: 800; color: #fff; background: linear-gradient(160deg, color-mix(in srgb, var(--c) 80%, #fff), color-mix(in srgb, var(--c) 72%, #1b2a12)); text-shadow: 0 1px 1px rgba(0, 0, 0, .28); }
+.skw .icimg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.skw .g { font-style: normal; }
+.skw .bar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; height: 3px; background: rgba(27, 42, 18, .34); }
+.skw .bar i { display: block; height: 100%; width: calc(var(--f) * 100%); background: #fff; opacity: .9; }
+/* 技能触发飘字：屏幕中下方 */
+#skpop { position: absolute; left: 50%; bottom: calc(150px + var(--sb)); transform: translateX(-50%); display: flex; flex-direction: column-reverse; align-items: center; gap: 4px; pointer-events: none; }
+.skp { --c: var(--grass); padding: 4px 13px; font-size: 14px; font-weight: 800; letter-spacing: .14em; text-indent: .14em; white-space: nowrap; color: #fff; background: color-mix(in srgb, var(--c) 70%, #1b2a12); border: 1px solid oklch(0 0 0 / 0.1); border-radius: 999px; box-shadow: var(--sh2); animation: skpop 1.1s ease-out forwards; }
+@keyframes skpop { 0% { opacity: 0; transform: translateY(8px) scale(.9); } 15% { opacity: 1; transform: none; } 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(-14px); } }
+/* 暂停面板：当前技能 / 武器一览 */
+#psk { width: min(100%, 560px); margin-bottom: 12px; padding: 10px 12px; }
+#psk .sec { margin: 9px 0 4px; font-size: 12px; font-weight: 800; letter-spacing: .12em; color: var(--grass-d); }
+#psk .sec:first-child { margin-top: 0; }
+#psk .it { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: rgba(27, 42, 18, .05); border-left: 2px solid var(--rc, var(--hair)); border-radius: 8px; font-size: 12px; line-height: 1.45; }
+#psk .it + .it { margin-top: 5px; }
+#psk .gl { flex: none; position: relative; overflow: hidden; width: 28px; height: 28px; font-size: 12px; }
+#psk .gl .icimg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+#psk .gl .g { font-style: normal; }
+#psk .it b { display: block; font-size: 13px; color: var(--ink); }
+#psk .it b i { font-style: normal; margin-left: 5px; font-size: 10px; font-weight: 700; color: var(--mute); }
+#psk .it span { color: var(--mute); }
+#psk .empty { font-size: 12px; color: var(--mute); }
+@media (prefers-reduced-motion: reduce) { .ski.rdy, .act.rdy, .skp { animation-duration: .01s; } }
 
 /* 通用界面：白卡片 + 深色字 */
 .screen { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; padding: calc(18px + var(--st)) calc(16px + var(--sr)) calc(18px + var(--sb)) calc(16px + var(--sl)); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
@@ -127,6 +177,12 @@ input[type=range] { accent-color: var(--grass); }
 .segb:active { transform: scale(.96); background: rgba(63, 155, 47, .18); }
 .segb.on { background: linear-gradient(180deg, #3f9f30, var(--grass-d)); color: #fff; box-shadow: var(--sh1); }
 .segb.on:active { background: #236a1b; }
+  /* 难度分段控件（单人选角 / 联机大厅）与 HUD 难度标签 */
+  .drow { justify-content: center; margin-top: 12px; }
+  #ddesc, #ldesc { text-align: center; margin-top: 6px; }
+  #lobby .dlab { font-size: 14px; font-weight: 600; }
+  .segb[disabled] { opacity: .55; cursor: default; pointer-events: none; }
+  #dif { color: var(--grass-d); }
 
 /* 主菜单 */
 #menu { justify-content: space-between; background: linear-gradient(180deg, rgba(255, 255, 255, .38), rgba(255, 255, 255, 0) 32%, rgba(255, 255, 255, 0) 55%, rgba(240, 250, 230, .72) 100%); }
@@ -176,27 +232,35 @@ input[type=range] { accent-color: var(--grass); }
 #cards .ttl { text-align: center; }
 #cards .ttl b { font-size: 26px; font-weight: 900; letter-spacing: .3em; text-indent: .3em; color: var(--ink); text-shadow: 0 0 10px #fff, 0 2px 4px #fff; }
 #cards .ttl div { margin-top: 3px; font-size: 12px; font-weight: 600; color: var(--ink2); text-shadow: 0 0 6px #fff; }
-#crow { display: flex; gap: 10px; width: min(100%, 640px); justify-content: center; }
-.card { position: relative; flex: 1 1 0; min-width: 0; max-width: 200px; padding: 10px 10px 12px; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); box-shadow: var(--sh2); transition: transform .1s, box-shadow .15s; overflow: hidden; touch-action: manipulation; }
-.card:active { transform: scale(.96); box-shadow: var(--sh1); }
-.card::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--rc); }
-.card .ct { display: flex; justify-content: space-between; margin-top: 2px; font-size: 10px; letter-spacing: .08em; color: var(--mute); }
-.card .ct span:last-child { color: var(--rc); font-weight: 700; }
+#crow { display: flex; gap: 8px; width: min(100%, 720px); justify-content: center; align-items: stretch; }
+.card { position: relative; flex: 1 1 0; min-width: 0; max-width: 224px; min-height: 236px; padding: 10px; display: flex; flex-direction: column; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 20px; color: var(--ink); box-shadow: var(--sh2); transition: transform .1s, box-shadow .15s; overflow: hidden; touch-action: manipulation; cursor: pointer; }
+.card:active { transform: scale(.97); }
+.card::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 5px; background: var(--rc); }
+.card > * { flex: none; }
+.card .ct { display: flex; justify-content: space-between; align-items: center; gap: 4px; margin-top: 3px; font-size: 10px; letter-spacing: .06em; color: var(--mute); white-space: nowrap; }
 .card .ct span:last-child { color: color-mix(in srgb, var(--rc) 70%, #1b2a12); font-weight: 700; }
-.card .ci { width: 42px; height: 42px; margin: 8px 0 6px; display: grid; place-items: center; color: var(--rc); background: #f6f7f4; border: 1px solid var(--line); border-radius: 5px; transform: rotate(45deg); }
-.card .ci { width: 42px; height: 42px; margin: 8px 0 6px; display: grid; place-items: center; color: color-mix(in srgb, var(--rc) 75%, #1b2a12); background: color-mix(in srgb, var(--rc) 14%, #fff); border: 1px solid var(--line); border-radius: 5px; transform: rotate(45deg); }
-.card .ci svg { width: 24px; height: 24px; transform: rotate(-45deg); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.card .cn { font-size: 17px; font-weight: 800; letter-spacing: .06em; color: var(--ink); line-height: 1.2; }
-.card .cl { margin-top: 2px; font-size: 11px; color: var(--rc); font-weight: 700; }
-.card .cl { margin-top: 2px; font-size: 11px; color: color-mix(in srgb, var(--rc) 70%, #1b2a12); font-weight: 700; }
-.card .cd { margin-top: 6px; font-size: 12px; line-height: 1.5; color: var(--ink2); min-height: 3em; }
-.card .tg { display: inline-block; margin: 6px 4px 0 0; padding: 1px 6px; font-size: 10px; border-radius: 6px; background: transparent; color: var(--tc); }
-.card .tg { display: inline-block; margin: 6px 4px 0 0; padding: 1px 6px; font-size: 10px; border-radius: 6px; background: color-mix(in srgb, var(--tc) 14%, #fff); color: color-mix(in srgb, var(--tc) 70%, #1b2a12); }
-.card .key { position: absolute; right: 8px; bottom: 6px; font-size: 10px; color: rgba(27, 42, 18, .4); }
-.card.r-epic { animation: glow 1.4s ease-in-out infinite; }
-.card.r-legend { animation: glow 1s ease-in-out infinite, shine 2.2s linear infinite; }
+.card .ci { width: 52px; height: 52px; margin: 9px 0 8px; display: grid; place-items: center; color: #fff; background: linear-gradient(160deg, color-mix(in srgb, var(--ic) 80%, #fff), color-mix(in srgb, var(--ic) 66%, #1b2a12)); border: 1px solid oklch(0 0 0 / 0.1); border-radius: 10px; box-shadow: var(--sh1); }
+/* 生成图标（public/icons/<icon>.webp，128px）：铺满图标位；加载失败时 img 自行移除，露出后面的矢量字形 */
+.card .ci { position: relative; overflow: hidden; }
+.card .ci .icimg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.card .ci svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .28)); }
+.card .cn { font-size: 16px; font-weight: 800; letter-spacing: .04em; color: var(--ink); line-height: 1.2; }
+.card .cl { align-self: flex-start; margin-top: 5px; display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 11px; line-height: 1.4; font-weight: 700; border-radius: 7px; background: color-mix(in srgb, var(--rc) 12%, #fff); color: color-mix(in srgb, var(--rc) 70%, #1b2a12); }
+.card .cl i { font-style: normal; opacity: .55; }
+.card .cl b { font-weight: 800; }
+.card .cd { margin-top: 6px; font-size: 11.5px; line-height: 1.5; color: var(--ink2); }
+.card .cd em { font-style: normal; font-weight: 800; color: #1c8b2e; }
+.card .cd em.dn { color: var(--bad); }
+.card .chips { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
+.card .tg { padding: 1px 7px; font-size: 10px; font-weight: 700; border-radius: 6px; background: color-mix(in srgb, var(--tc) 16%, #fff); border: 1px solid color-mix(in srgb, var(--tc) 42%, #fff); color: color-mix(in srgb, var(--tc) 62%, #1b2a12); }
+.card .cs { margin-top: 6px; padding: 5px 14px 0 0; border-top: 1px dashed var(--line); font-size: 10px; line-height: 1.4; font-weight: 600; color: #8a5a00; }
+.card .cs:empty { display: none; }
+.card .key { position: absolute; right: 9px; bottom: 6px; font-size: 10px; color: rgba(27, 42, 18, .35); }
+.card.r-rare { border-color: color-mix(in srgb, var(--rc) 60%, #fff); box-shadow: 0 0 0 1px color-mix(in srgb, var(--rc) 50%, transparent), 0 0 14px -2px color-mix(in srgb, var(--rc) 45%, transparent), var(--sh2); }
+.card.r-epic { border-color: var(--rc); box-shadow: 0 0 0 2px color-mix(in srgb, var(--rc) 75%, transparent), 0 0 22px -2px color-mix(in srgb, var(--rc) 60%, transparent), var(--sh3); animation: glow 1.4s ease-in-out infinite; }
+.card.r-legend { border-color: var(--rc); box-shadow: 0 0 0 3px color-mix(in srgb, var(--rc) 90%, transparent), 0 0 30px 0 color-mix(in srgb, var(--rc) 70%, transparent), var(--sh3); animation: glow 1s ease-in-out infinite, shine 2.2s linear infinite; }
 .card.r-epic::after, .card.r-legend::after { content: ""; position: absolute; inset: 0; background: radial-gradient(circle at 50% 0, var(--rc), transparent 65%); opacity: .14; pointer-events: none; }
-@keyframes glow { 50% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--rc) 60%, transparent), 0 8px 22px color-mix(in srgb, var(--rc) 40%, transparent); } }
+@keyframes glow { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--rc) 85%, transparent), 0 0 34px 2px color-mix(in srgb, var(--rc) 65%, transparent), var(--sh3); } }
 @keyframes shine { 0% { filter: brightness(1); } 50% { filter: brightness(1.06); } 100% { filter: brightness(1); } }
 #cact { display: flex; gap: 10px; width: min(100%, 640px); }
 #cact .btn { flex: 1; padding: 10px 6px; font-size: 14px; letter-spacing: .1em; text-indent: 0; }
@@ -209,8 +273,8 @@ input[type=range] { accent-color: var(--grass); }
 #build .syn { margin-top: 6px; color: var(--mute); line-height: 1.5; }
 @media (orientation: landscape) and (max-height: 520px) {
   #cards { gap: 6px; padding-top: 6px; padding-bottom: 6px; justify-content: flex-start; }
-  #cards .ttl b { font-size: 19px; } .card { padding: 6px 8px 8px; } .card .ci { width: 30px; height: 30px; margin: 4px 0; } .card .ci svg { width: 18px; height: 18px; }
-  .card .cn { font-size: 14px; } .card .cd { font-size: 11px; min-height: 0; margin-top: 3px; } #build .own { max-height: 24px; } #build .syn { display: none; }
+  #cards .ttl b { font-size: 19px; } .card { min-height: 0; padding: 6px 8px 8px; border-radius: 14px; } .card .ci { width: 30px; height: 30px; margin: 4px 0; border-radius: 7px; } .card .ci svg { width: 18px; height: 18px; }
+  .card .cn { font-size: 14px; } .card .cd { font-size: 10.5px; margin-top: 3px; } .card .cl { margin-top: 3px; padding: 1px 6px; font-size: 10px; } .card .cs { display: none; } #build .own { max-height: 24px; } #build .syn { display: none; }
 }
 
 /* 图鉴 */
@@ -226,7 +290,7 @@ input[type=range] { accent-color: var(--grass); }
 #over .big.win { color: var(--gold); } #over .big.lose { color: var(--bad); }
 #over table { width: 100%; margin: 14px 0; border-collapse: collapse; font-size: 13px; }
 #over td { padding: 6px 4px; border-bottom: 1px solid var(--line); } #over td:nth-child(n+2) { text-align: right; font-weight: 600; }
-.sw2 { position: relative; width: 46px; height: 26px; border-radius: 13px; background: rgba(27, 42, 18, .22); flex: none; transition: background .15s; }
+.ch .sw{overflow:hidden}.ch .sw img{width:100%;height:100%;object-fit:cover;display:block}.sw2 { position: relative; width: 46px; height: 26px; border-radius: 13px; background: rgba(27, 42, 18, .22); flex: none; transition: background .15s; }
 .sw2::after { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: var(--sh1); transition: transform .15s; }
 .sw2.on { background: var(--grass); } .sw2.on::after { transform: translateX(20px); }
 #toast { position: absolute; left: 50%; top: calc(70px + var(--st)); transform: translateX(-50%); max-width: 86vw; padding: 9px 16px; background: #fff; border: 1px solid transparent; border-radius: var(--r); box-shadow: var(--sh3); color: var(--ink); font-size: 13px; font-weight: 600; text-align: center; z-index: 50; pointer-events: none; }
@@ -238,6 +302,8 @@ input[type=range] { accent-color: var(--grass); }
   .btn.pri:hover { background: linear-gradient(180deg, #49ad39, #2f8a26); }
   .btn.warn:hover { background: linear-gradient(180deg, #f59a4f, #e06f22); }
   .card:hover { transform: translateY(-2px); box-shadow: var(--sh3); }
+  .card.r-rare:hover { box-shadow: 0 0 0 2px var(--rc), 0 0 18px 0 color-mix(in srgb, var(--rc) 55%, transparent), var(--sh3); }
+  .card.r-epic:hover, .card.r-legend:hover { animation-play-state: paused; box-shadow: 0 0 0 3px var(--rc), 0 0 34px 2px color-mix(in srgb, var(--rc) 70%, transparent), var(--sh3); }
   .ch:hover { background: #fff; box-shadow: var(--sh2); }
   .segb:hover { background: rgba(63, 155, 47, .14); }
   .segb.on:hover { background: linear-gradient(180deg, #49ad39, #2f8a26); }
@@ -245,6 +311,14 @@ input[type=range] { accent-color: var(--grass); }
   .act:hover { border-color: var(--grass-d); }
 }
 @media (prefers-reduced-motion: reduce) { .card.r-epic, .card.r-legend, #vig.on { animation: none; } }
+
+/* 语音：麦克风按钮（默认静音）与说话指示 */
+.micbtn.on { color: #fff; background: linear-gradient(180deg, #49ad39, #2f8a26); }
+.micbtn .sl { display: block; } .micbtn.on .sl { display: none; }
+.spk::before { content: ""; flex: none; width: 14px; height: 14px; background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232fae2a' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M4 10v4M9 6v12M15 8v8M20 10v4'/%3E%3C/svg%3E"); animation: vwave .45s ease-in-out infinite alternate; }
+@keyframes vwave { to { transform: scaleY(1.4); } }
+.nm.spk { color: #b8ff9a; font-weight: 800; } .nm.spk::before { display: inline-block; vertical-align: -2px; margin: 0 4px 0 0; }
+@media (prefers-reduced-motion: reduce) { .spk::before { animation: none; } }
 </style>
 </head>
 <body>
@@ -257,13 +331,16 @@ input[type=range] { accent-color: var(--grass); }
   <div id="xp"><div id="xpf"></div></div>
   <div id="top">
     <div id="plist"></div>
-    <div id="clock">00:00<small id="lvt">Lv.1</small></div>
+    <div id="clock">00:00<small id="lvt">Lv.1</small><small id="dif"></small></div>
     <div id="tr"><span id="kills">击杀 0</span><button class="ib" id="pausebtn" aria-label="暂停"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button></div>
   </div>
   <div id="boss" class="hide"><span id="bossn"></span><div class="bb"><div class="bf" id="bossf"></div></div></div>
   <div id="banner"></div>
   <div id="note" class="hide"></div>
+  <div id="skhud" class="hide"><div class="skrow" id="skrow"></div><div class="skws" id="skws"></div></div>
+  <div id="skpop"></div>
   <div id="acts"></div>
+  <div id="ping" class="hide"><i id="pingd"></i><span id="pingv"></span></div>
   <div id="net"></div>
 </div>
 
@@ -288,6 +365,10 @@ input[type=range] { accent-color: var(--grass); }
   <h2 id="cst">选择角色</h2>
   <div class="grid" id="cgrid"></div>
   <div class="panel" id="cdet"></div>
+  <div id="drow" style="width:min(100%,560px)">
+    <div class="qrow drow"><span class="qlab">难度</span><div class="seg" id="dseg" role="group" aria-label="难度"></div></div>
+    <div class="muted" id="ddesc"></div>
+  </div>
   <div class="go"><button class="btn pri" id="cgo">开始</button></div>
 </div>
 
@@ -308,6 +389,8 @@ input[type=range] { accent-color: var(--grass); }
     <div class="code" id="rcode" style="text-align:center"></div>
     <div id="mems" style="margin:12px 0"></div>
     <div class="stack" style="width:100%">
+      <div class="row"><span class="grow dlab">难度</span><div class="seg" id="ldseg" role="group" aria-label="难度"></div></div>
+      <div class="muted" id="ldesc"></div>
       <button class="btn" id="bChar">更换角色</button>
       <button class="btn" id="bReady">准备</button>
       <button class="btn pri" id="bStart">开始游戏</button>
@@ -325,6 +408,8 @@ input[type=range] { accent-color: var(--grass); }
 
 <div id="pause" class="screen dim mid hide">
   <h2 id="pttl">暂停</h2>
+  <div class="panel hide" id="psk"></div>
+  <div class="row" style="width:min(100%,340px);margin-bottom:10px"><span class="grow">技能触发提示</span><button class="sw2" id="sPop" aria-label="技能触发提示开关"></button></div>
   <div class="stack">
     <button class="btn pri" id="bResume">继续</button>
     <button class="btn" id="bPSet">设置</button>
@@ -337,7 +422,12 @@ input[type=range] { accent-color: var(--grass); }
   <div class="panel">
     <div class="row"><span class="grow">音效</span><button class="sw2" id="sSnd" aria-label="音效开关"></button></div>
     <div class="row"><span class="grow">音量</span><input type="range" id="sVol" min="0" max="100" step="5" style="width:46%"></div>
-    <div class="row"><span class="grow">屏幕震动</span><button class="sw2" id="sShk" aria-label="屏幕震动开关"></button></div>
+    <div class="row"><span class="grow">屏幕震动</span><div class="seg" id="sShkSeg" role="group" aria-label="屏幕震动强度">
+      <button class="segb" data-v="off" type="button" aria-pressed="false">关</button>
+      <button class="segb on" data-v="weak" type="button" aria-pressed="true">弱</button>
+      <button class="segb" data-v="strong" type="button" aria-pressed="false">强</button>
+    </div></div>
+    <div class="row"><span class="grow">技能触发提示</span><button class="sw2" id="sPop2" aria-label="技能触发提示开关"></button></div>
     <div class="row"><span class="grow">实时阴影（更耗电）</span><button class="sw2" id="sShd" aria-label="阴影开关"></button></div>
     <div class="row"><span class="grow">画质档位</span><div class="seg" id="sQseg" role="group" aria-label="画质档位">
       <button class="segb" data-q="smooth" type="button" aria-pressed="false">流畅</button>

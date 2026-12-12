@@ -398,6 +398,13 @@ curl -s http://localhost:3000/ | head -c 200   # 首页
 
 浏览器端到端自测会把截图存到系统临时目录的 `nt-shots/`。控制台里的 `__nt.warp(秒, 保留选卡, 无敌)` 可以快进模拟，方便调试。
 
+## 语音聊天（WebRTC）
+
+- 联机房间内是 2–4 人网状 P2P 语音。信令（offer / answer / ICE candidate）走现有的 WebSocket 房间通道，服务器只在同一房间内点对点转发，跨房间一律丢弃。
+- 默认静音。只有点了大厅或游戏内的麦克风按钮才会申请麦克风（`echoCancellation` / `noiseSuppression` / `autoGainControl` 全开）。
+- 只配了 STUN（`stun:stun.l.google.com:19302` 与 `stun:stun1.l.google.com:19302`），**没有 TURN 中继**：双方都处在对称 NAT / 严格防火墙后面时语音可能不通，**游戏本身不受影响**（画面与操作照常）。
+- 麦克风需要 HTTPS（或 localhost）。断线重连、重新入房后会自动重建对等连接；离开房间时释放麦克风并关闭全部连接。
+
 ## 已知缺陷
 
 - **没有在真机上测过。** 所有验证都在无头 Chromium 的软件渲染（SwiftShader，约 24 FPS）里完成；安卓真机的帧率、触控手感、发热都没有实测数据。"几百敌人同屏不掉帧"是按设计目标做的，未经验证。

@@ -47,6 +47,33 @@ const ico = (r, det = 0) => new THREE.IcosahedronGeometry(r, det);
 const icoF = (r, det = 0) => { const g = new THREE.IcosahedronGeometry(r, det); g.computeVertexNormals(); return g; };   // 平面着色（低模棱角感）
 const sph = (r) => new THREE.SphereGeometry(r, 8, 6);
 
+/* 圆润卡通几何（去像素化）：高细分 + 平滑法线，全部由球 / 椭球 / 胶囊 / 圆柱 / 圆锥 / 圆环拼成 */
+const SEG_OF = { smooth: 0.8, balanced: 1, ultra: 1.25 };
+let SEG = 1;                                                    // 画质档位细分倍率（流畅 0.8 / 均衡 1 / 精美 1.3）
+const sg = (n) => Math.max(6, Math.round(n * SEG));
+const sphS = (r, w = 16, h = 12) => new THREE.SphereGeometry(r, sg(w), sg(h));
+const ell = (w, h, d) => new THREE.SphereGeometry(0.5, sg(16), sg(12)).scale(w, h, d);          // 圆角「盒子」→ 椭球
+const cylS = (rt, rb, h, seg = 18) => new THREE.CylinderGeometry(rt, rb, h, sg(seg));
+const discZ = (r, h, seg = 24) => new THREE.CylinderGeometry(r, r, h, sg(seg)).rotateX(Math.PI / 2);   // 轴朝 Z 的圆盘（盾 / 齿轮）
+const coneS = (r, h, seg = 16) => new THREE.ConeGeometry(r, h, sg(seg));
+const torS = (R, r, arc = TAU, seg = 28, tube = 10) => new THREE.TorusGeometry(R, r, sg(tube), sg(seg), arc);
+const ringH = (R, r, seg = 28) => new THREE.TorusGeometry(R, r, sg(10), sg(seg)).rotateX(Math.PI / 2);  // 水平圆环（腰带 / 帽檐 / 领口）
+const dome = (r, cut = 0.5) => new THREE.SphereGeometry(r, sg(20), sg(10), 0, TAU, 0, Math.PI * cut);     // 半球 / 穹顶（头盔 / 安全帽）
+function capGeo(r, len, seg = 16) {                             // 胶囊 = 圆柱 + 两端球（平滑法线）
+  const h = Math.max(6, sg(seg) >> 1);
+  const a = cylS(r, r, len, seg).toNonIndexed(), b = sphS(r, seg, h).translate(0, len / 2, 0).toNonIndexed(), c = sphS(r, seg, h).translate(0, -len / 2, 0).toNonIndexed();
+  const n = a.attributes.position.count + b.attributes.position.count + c.attributes.position.count;
+  const g = new THREE.BufferGeometry(), pos = new Float32Array(n * 3), nor = new Float32Array(n * 3); let o = 0;
+  for (const p of [a, b, c]) { pos.set(p.attributes.position.array, o * 3); nor.set(p.attributes.normal.array, o * 3); o += p.attributes.position.count; }
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  return g;
+}
+const smileGeo = (w) => torS(w, w * 0.22, Math.PI).rotateX(Math.PI).rotateY(Math.PI / 2);   // 微笑弧线（下半圆弧，位于 YZ 平面 → 朝 +X）
+function xf(ps, x, y, z, rx = 0, ry = 0, rz = 0) {               // 把一组已上色的部件整体平移 + 旋转（武器挂点 / 盾牌朝向）
+  const m = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new THREE.Vector3(1, 1, 1));
+  return ps.map((g) => g.applyMatrix4(m));
+}
+
 function part(geo, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) {
   const g = geo.index ? geo.toNonIndexed() : geo.clone();
   g.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new THREE.Vector3(sx, sy, sz)));
@@ -72,124 +99,125 @@ function merge(parts) {
   return g;
 }
 
-/* 敌人模型（全部朝 +X；下标与 data.js 的 ENEMIES 一致） */
+/* 敌人模型（全部朝 +X；下标与 data.js 的 ENEMIES 一致）—— 圆润糖果色：球 / 椭球 / 胶囊 / 圆柱 / 圆锥拼装，平滑着色 */
 function enemyGeo(t) {
-  const S = (r, w = 10, h = 6) => new THREE.SphereGeometry(r, w, h);
-  const E = (r) => new THREE.SphereGeometry(r, 8, 6);
-  const EY = (r) => new THREE.SphereGeometry(r, 6, 4);
-  const C = (rt, rb, h, seg = 10) => new THREE.CylinderGeometry(rt, rb, h, seg);
-  const K = (r, h, seg = 6) => new THREE.ConeGeometry(r, h, seg);
-  const T = (R, r) => new THREE.TorusGeometry(R, r, 8, 20);
+  const hi = t >= 6;                                              // Boss 实例少 → 更高细分
+  const S = (r, w, h) => sphS(r, w || (hi ? 26 : 12), h || (hi ? 18 : 9));
+  const E = (r) => sphS(r, 8, 6);
+  const C = (rt, rb, h, seg) => cylS(rt, rb, h, seg || (hi ? 28 : 16));
+  const K = (r, h, seg) => coneS(r, h, seg || (hi ? 18 : 10));
+  const T = (R, r) => torS(R, r);
+  const CP = (r, len, seg) => capGeo(r, len, seg || (hi ? 16 : 10));
   const white = 0xffffff, ink = 0x241033;
-  const eyes = (x, y, z, s = 1, c = white, p = ink) => [   // 眼白 + 瞳孔（左右各一）
-    part(EY(0.11 * s), c, x, y, z, 0, 0, 0, 0.6, 1.1, 1), part(EY(0.11 * s), c, x, y, -z, 0, 0, 0, 0.6, 1.1, 1),
-    part(EY(0.055 * s), p, x + 0.07 * s, y, z * 0.97, 0, 0, 0, 0.6, 1.2, 1), part(EY(0.055 * s), p, x + 0.07 * s, y, -z * 0.97, 0, 0, 0, 0.6, 1.2, 1),
+  const eyes = (x, y, z, s = 1, c = white, p = ink) => [   // 眼白 + 瞳孔 + 高光（左右各一）
+    part(E(0.11 * s), c, x, y, z, 0, 0, 0, 0.6, 1.1, 1), part(E(0.11 * s), c, x, y, -z, 0, 0, 0, 0.6, 1.1, 1),
+    part(E(0.055 * s), p, x + 0.07 * s, y, z * 0.97, 0, 0, 0, 0.6, 1.2, 1), part(E(0.055 * s), p, x + 0.07 * s, y, -z * 0.97, 0, 0, 0, 0.6, 1.2, 1),
+    part(E(0.026 * s), white, x + 0.1 * s, y + 0.045 * s, z * 0.86), part(E(0.026 * s), white, x + 0.1 * s, y + 0.045 * s, -z * 0.86),
   ];
   switch (t) {
     case 0: return merge([   // 腐尸：樱桃红果冻僵尸，双臂前伸
-      part(S(0.2), 0x7a1226, 0, 0.2, 0.17), part(S(0.2), 0x7a1226, 0, 0.2, -0.17),
+      part(ell(0.46, 0.3, 0.36), 0x7a1226, 0.04, 0.14, 0.17), part(ell(0.46, 0.3, 0.36), 0x7a1226, 0.04, 0.14, -0.17),
       part(S(0.4), 0xff2d3a, 0, 0.72, 0, 0, 0, 0, 0.95, 1.1, 1), part(S(0.27), 0xffb3a0, 0.2, 0.68, 0, 0, 0, 0, 0.7, 1, 1),
       part(S(0.33), 0xff4d5a, 0.06, 1.36, 0, 0, 0, 0, 1, 0.95, 1.05), ...eyes(0.34, 1.42, 0.14, 1.1),
-      part(box(0.05, 0.07, 0.2), white, 0.37, 1.22, 0),
-      part(C(0.07, 0.08, 0.5, 8), 0xd41e30, 0.34, 0.92, 0.4, 0, 0, -1.45), part(C(0.07, 0.08, 0.5, 8), 0xd41e30, 0.34, 0.92, -0.4, 0, 0, -1.45),
-      part(E(0.12), 0x7be0c3, 0.6, 0.96, 0.4), part(E(0.12), 0x7be0c3, 0.6, 0.96, -0.4),
+      part(ell(0.07, 0.09, 0.24), white, 0.37, 1.22, 0),
+      part(CP(0.075, 0.4), 0xd41e30, 0.36, 0.94, 0.4, 0, 0, 1.5), part(CP(0.075, 0.4), 0xd41e30, 0.36, 0.94, -0.4, 0, 0, 1.5),
+      part(E(0.12), 0x7be0c3, 0.62, 0.98, 0.4), part(E(0.12), 0x7be0c3, 0.62, 0.98, -0.4),
       part(K(0.09, 0.26), 0x7be0c3, 0.02, 1.76, 0),
     ]);
-    case 1: return merge([   // 夜蝠：青绿小身体 + 深蓝大翼 + 粉耳
+    case 1: return merge([   // 夜蝠：青绿小身体 + 深蓝圆翼 + 粉耳
       part(S(0.3), 0x19d3c5, 0, 0.95, 0, 0, 0, 0, 1, 1.1, 1), part(S(0.2), 0x9ff5ea, 0.16, 0.9, 0, 0, 0, 0, 0.7, 1, 1),
       part(S(0.24), 0x22e3d4, 0.06, 1.36, 0), ...eyes(0.27, 1.4, 0.11, 0.9, 0xfff27a),
       part(K(0.09, 0.3), 0xff7ad9, 0.04, 1.68, 0.15, 0, 0, 0.15), part(K(0.09, 0.3), 0xff7ad9, 0.04, 1.68, -0.15, 0, 0, 0.15),
-      part(box(0.06, 0.05, 0.1), white, 0.28, 1.26, 0),
-      part(box(0.07, 0.5, 0.6), 0x2b2f77, -0.05, 1.08, 0.52, 0.5, 0, 0), part(box(0.07, 0.5, 0.6), 0x2b2f77, -0.05, 1.08, -0.52, -0.5, 0, 0),
-      part(box(0.05, 0.3, 0.36), 0x3d43a0, -0.05, 1.3, 0.9, 0.75, 0, 0), part(box(0.05, 0.3, 0.36), 0x3d43a0, -0.05, 1.3, -0.9, -0.75, 0, 0),
-      part(K(0.05, 0.3, 5), 0x2b2f77, -0.1, 0.6, 0.1, 0, 0, Math.PI + 0.3), part(K(0.05, 0.3, 5), 0x2b2f77, -0.1, 0.6, -0.1, 0, 0, Math.PI + 0.3),
+      part(ell(0.07, 0.06, 0.12), white, 0.285, 1.25, 0),
+      part(ell(0.1, 0.6, 0.72), 0x2b2f77, -0.05, 1.08, 0.52, 0.5, 0, 0), part(ell(0.1, 0.6, 0.72), 0x2b2f77, -0.05, 1.08, -0.52, -0.5, 0, 0),
+      part(ell(0.08, 0.38, 0.44), 0x3d43a0, -0.05, 1.3, 0.9, 0.75, 0, 0), part(ell(0.08, 0.38, 0.44), 0x3d43a0, -0.05, 1.3, -0.9, -0.75, 0, 0),
+      part(CP(0.045, 0.14), 0x2b2f77, -0.1, 0.56, 0.1, 0, 0, 0.3), part(CP(0.045, 0.14), 0x2b2f77, -0.1, 0.56, -0.1, 0, 0, 0.3),
     ]);
     case 2: return merge([   // 石魔：靛紫巨岩，肩宽背生青晶
-      part(box(0.42, 0.5, 0.42), 0x341a80, 0.05, 0.25, 0.42), part(box(0.42, 0.5, 0.42), 0x341a80, 0.05, 0.25, -0.42),
-      part(S(0.75), 0x5a35d8, 0, 1.0, 0, 0, 0, 0, 0.95, 0.95, 1.25), part(S(0.4, 10, 8), 0x7c5cff, 0.05, 1.82, 0, 0, 0, 0, 1, 0.8, 1),
+      part(ell(0.54, 0.52, 0.52), 0x341a80, 0.05, 0.25, 0.42), part(ell(0.54, 0.52, 0.52), 0x341a80, 0.05, 0.25, -0.42),
+      part(S(0.75), 0x5a35d8, 0, 1.0, 0, 0, 0, 0, 0.95, 0.95, 1.25), part(S(0.4), 0x7c5cff, 0.05, 1.82, 0, 0, 0, 0, 1, 0.8, 1),
       ...eyes(0.4, 1.86, 0.16, 0.9, 0xfff27a),
-      part(S(0.42, 10, 8), 0x4a2ab8, 0.05, 1.35, 0.82), part(S(0.42, 10, 8), 0x4a2ab8, 0.05, 1.35, -0.82),
-      part(box(0.5, 0.9, 0.42), 0x40209e, 0.12, 0.78, 1.02), part(box(0.5, 0.9, 0.42), 0x40209e, 0.12, 0.78, -1.02),
-      part(box(0.56, 0.34, 0.48), 0x341a80, 0.12, 0.3, 1.02), part(box(0.56, 0.34, 0.48), 0x341a80, 0.12, 0.3, -1.02),
-      part(K(0.16, 0.6, 5), 0x5cf2ff, -0.35, 1.75, 0.3, 0, 0, 0.5), part(K(0.2, 0.8, 5), 0x5cf2ff, -0.4, 1.85, 0, 0, 0, 0.6), part(K(0.16, 0.6, 5), 0x5cf2ff, -0.35, 1.75, -0.3, 0, 0, 0.5),
-      part(box(0.08, 0.12, 0.5), 0xffd23c, 0.72, 1.0, 0),
+      part(S(0.42), 0x4a2ab8, 0.05, 1.35, 0.82), part(S(0.42), 0x4a2ab8, 0.05, 1.35, -0.82),
+      part(CP(0.24, 0.5, 12), 0x40209e, 0.12, 0.82, 1.02), part(CP(0.24, 0.5, 12), 0x40209e, 0.12, 0.82, -1.02),
+      part(ell(0.64, 0.4, 0.56), 0x341a80, 0.12, 0.32, 1.02), part(ell(0.64, 0.4, 0.56), 0x341a80, 0.12, 0.32, -1.02),
+      part(K(0.16, 0.6, 8), 0x5cf2ff, -0.35, 1.75, 0.3, 0, 0, 0.5), part(K(0.2, 0.8, 8), 0x5cf2ff, -0.4, 1.85, 0, 0, 0, 0.6), part(K(0.16, 0.6, 8), 0x5cf2ff, -0.35, 1.75, -0.3, 0, 0, 0.5),
+      part(CP(0.07, 0.36), 0xffd23c, 0.72, 1.0, 0, Math.PI / 2, 0, 0),
     ]);
     case 3: return merge([   // 吐息者：亮粉细长脖 + 柠檬黄喷口
       part(C(0.3, 0.42, 0.5), 0xc2187a, 0, 0.25, 0), part(S(0.36), 0xff4fa8, 0, 0.75, 0, 0, 0, 0, 1, 1.25, 1),
-      part(C(0.17, 0.24, 0.8), 0xff8cc8, 0.08, 1.4, 0, 0, 0, -0.25), part(S(0.3), 0xff4fa8, 0.2, 1.82, 0),
+      part(CP(0.17, 0.5), 0xff8cc8, 0.08, 1.4, 0, 0, 0, -0.25), part(S(0.3), 0xff4fa8, 0.2, 1.82, 0),
       part(C(0.2, 0.13, 0.34), 0xffe14a, 0.5, 1.8, 0, 0, 0, -1.57), part(T(0.17, 0.05), 0xffe14a, 0.67, 1.8, 0, 0, 1.57, 0),
       ...eyes(0.38, 2.02, 0.17, 0.85),
       part(K(0.1, 0.34), 0xc2187a, 0.02, 2.18, 0.14, 0, 0, 0.2), part(K(0.1, 0.34), 0xc2187a, 0.02, 2.18, -0.14, 0, 0, 0.2),
       part(E(0.1), 0x9be83a, -0.28, 0.9, 0.2), part(E(0.1), 0x9be83a, -0.3, 0.65, -0.18), part(E(0.08), 0x9be83a, -0.22, 1.15, 0),
-      part(box(0.3, 0.07, 0.1), 0xc2187a, -0.4, 0.5, 0.2, 0, 0.4, 0.6), part(box(0.3, 0.07, 0.1), 0xc2187a, -0.4, 0.5, -0.2, 0, -0.4, 0.6),
+      part(CP(0.05, 0.24), 0xc2187a, -0.4, 0.5, 0.2, 0, 0.4, 0.6), part(CP(0.05, 0.24), 0xc2187a, -0.4, 0.5, -0.2, 0, -0.4, 0.6),
     ]);
     case 4: {   // 潮泥：青柠大史莱姆，带裙边与气泡
       const p = [
-        part(S(0.86, 14, 8), 0x4fc22e, 0, 0.24, 0, 0, 0, 0, 1, 0.34, 1), part(S(0.8, 14, 10), 0x9be83a, 0, 0.55, 0, 0, 0, 0, 1, 0.7, 1),
-        ...eyes(0.78, 0.62, 0.3, 1.5),
+        part(S(0.86, 18, 10), 0x4fc22e, 0, 0.24, 0, 0, 0, 0, 1, 0.34, 1), part(S(0.8, 18, 12), 0x9be83a, 0, 0.55, 0, 0, 0, 0, 1, 0.7, 1),
+        ...eyes(0.78, 0.62, 0.3, 1.5), part(smileGeo(0.16), ink, 0.785, 0.4, 0),
         part(E(0.13), 0xd4ff7a, 0.1, 1.06, 0.2), part(E(0.09), 0xd4ff7a, -0.25, 0.98, -0.3), part(E(0.07), 0xd4ff7a, 0.35, 0.95, -0.25),
       ];
       for (let i = 0; i < 6; i++) { const a = (i / 6) * TAU + 0.3; p.push(part(K(0.14, 0.3), 0x5fd03a, Math.cos(a) * 0.74, 0.16, Math.sin(a) * 0.74)); }
       return merge(p);
     }
     case 5: return merge([   // 小潮泥：独眼小史莱姆
-      part(S(0.45, 12, 6), 0x7fd43a, 0, 0.13, 0, 0, 0, 0, 1, 0.3, 1), part(S(0.42), 0xc4f25a, 0, 0.3, 0, 0, 0, 0, 1, 0.75, 1),
-      part(E(0.16), white, 0.38, 0.38, 0, 0, 0, 0, 0.6, 1.1, 1), part(E(0.08), ink, 0.46, 0.38, 0, 0, 0, 0, 0.6, 1.2, 1),
+      part(S(0.45, 14, 8), 0x7fd43a, 0, 0.13, 0, 0, 0, 0, 1, 0.3, 1), part(S(0.42), 0xc4f25a, 0, 0.3, 0, 0, 0, 0, 1, 0.75, 1),
+      part(E(0.16), white, 0.38, 0.38, 0, 0, 0, 0, 0.6, 1.1, 1), part(E(0.08), ink, 0.46, 0.38, 0, 0, 0, 0, 0.6, 1.2, 1), part(E(0.035), white, 0.5, 0.43, 0.02),
       part(K(0.07, 0.2), 0x7fd43a, 0, 0.68, 0),
     ]);
     case 6: return merge([   // 裂潮巨兽：绯红四足巨兽，金角金刺重甲
-      part(C(0.34, 0.42, 1.1, 8), 0x8f1226, 0.9, 0.55, 0.85), part(C(0.34, 0.42, 1.1, 8), 0x8f1226, 0.9, 0.55, -0.85),
-      part(C(0.34, 0.42, 1.1, 8), 0x8f1226, -0.9, 0.55, 0.85), part(C(0.34, 0.42, 1.1, 8), 0x8f1226, -0.9, 0.55, -0.85),
-      part(S(1.3, 16, 12), 0xd81f3c, 0, 1.75, 0, 0, 0, 0, 1.25, 0.8, 0.95), part(S(0.95, 12, 8), 0xff6b7d, 0.25, 1.4, 0, 0, 0, 0, 1.1, 0.6, 0.8),
-      part(S(0.85, 14, 10), 0xe8324f, 1.75, 2.15, 0, 0, 0, 0, 1.1, 0.9, 1), part(S(0.5, 10, 8), 0xff8fa0, 2.35, 1.9, 0, 0, 0, 0, 1, 0.7, 1.1),
+      ...[0.9, -0.9].flatMap((x) => [0.85, -0.85].map((z) => part(CP(0.36, 0.4, 14), 0x8f1226, x, 0.56, z))),
+      part(S(1.3), 0xd81f3c, 0, 1.75, 0, 0, 0, 0, 1.25, 0.8, 0.95), part(S(0.95), 0xff6b7d, 0.25, 1.4, 0, 0, 0, 0, 1.1, 0.6, 0.8),
+      part(S(0.85), 0xe8324f, 1.75, 2.15, 0, 0, 0, 0, 1.1, 0.9, 1), part(S(0.5), 0xff8fa0, 2.35, 1.9, 0, 0, 0, 0, 1, 0.7, 1.1),
       ...eyes(2.42, 2.55, 0.42, 1.6, 0xfff27a, 0x3a0a12),
-      part(K(0.2, 1.2, 8), 0xffe9a8, 1.8, 3.25, 0.6, 0.45, 0, -0.35), part(K(0.2, 1.2, 8), 0xffe9a8, 1.8, 3.25, -0.6, -0.45, 0, -0.35),
-      part(S(0.62, 10, 8), 0x4a1020, 0.7, 2.35, 0.95), part(S(0.62, 10, 8), 0x4a1020, 0.7, 2.35, -0.95),
+      part(K(0.2, 1.2), 0xffe9a8, 1.8, 3.25, 0.6, 0.45, 0, -0.35), part(K(0.2, 1.2), 0xffe9a8, 1.8, 3.25, -0.6, -0.45, 0, -0.35),
+      part(S(0.62), 0x4a1020, 0.7, 2.35, 0.95), part(S(0.62), 0x4a1020, 0.7, 2.35, -0.95),
       part(K(0.2, 0.6), 0xffd23c, 0.7, 3.0, 1.15, 0.3, 0, 0), part(K(0.2, 0.6), 0xffd23c, 0.7, 3.0, -1.15, -0.3, 0, 0),
       ...[0.5, -0.1, -0.7, -1.3].map((x, i) => part(K(0.26, 0.8 - i * 0.1), 0xffd23c, x, 2.95 - i * 0.12, 0, 0, 0, 0.35)),
-      part(C(0.1, 0.4, 1.8, 8), 0xb01830, -2.2, 1.9, 0, 0, 0, 1.2), part(S(0.34, 10, 8), 0xffd23c, -3.1, 2.3, 0),
-      part(K(0.09, 0.3, 5), white, 2.6, 1.55, 0.3, Math.PI, 0, 0), part(K(0.09, 0.3, 5), white, 2.6, 1.55, -0.3, Math.PI, 0, 0),
+      part(C(0.1, 0.4, 1.8, 14), 0xb01830, -2.2, 1.9, 0, 0, 0, 1.2), part(S(0.34), 0xffd23c, -3.1, 2.3, 0),
+      part(K(0.09, 0.3), white, 2.6, 1.55, 0.3, Math.PI, 0, 0), part(K(0.09, 0.3), white, 2.6, 1.55, -0.3, Math.PI, 0, 0),
     ]);
     case 7: return merge([   // 唤潮祭司：靛蓝长袍、金冠白须、宝石法杖
-      part(C(0.55, 1.5, 2.6, 14), 0x4a2fc8, 0, 1.3, 0), part(C(1.52, 1.56, 0.22, 14), 0xffd23c, 0, 0.12, 0), part(C(0.62, 0.8, 0.5, 14), 0x6a4be8, 0, 2.7, 0),
-      part(S(0.72, 14, 10), 0xf2e8ff, 0.05, 3.35, 0), ...eyes(0.68, 3.45, 0.26, 1.3, 0x7df9ff, 0x1a0f3a),
-      part(K(0.5, 1.5, 8), white, 0.42, 2.55, 0, 0, 0, Math.PI + 0.25),
-      part(C(0.62, 0.62, 0.2, 12), 0xffd23c, 0.05, 3.95, 0), part(E(0.14), 0xff4fa0, 0.68, 3.95, 0),
-      ...[0, 1, 2, 3, 4].map((i) => { const a = (i / 5) * TAU; return part(K(0.12, 0.5, 5), 0xffd23c, 0.05 + Math.cos(a) * 0.5, 4.28, Math.sin(a) * 0.5); }),
-      part(C(0.08, 0.08, 4.4, 6), 0x8a5a2a, 0.8, 2.2, 1.25), part(S(0.3, 10, 8), 0x7df9ff, 0.8, 4.55, 1.25), part(T(0.42, 0.07), 0xffd23c, 0.8, 4.55, 1.25, 0, 1.57, 0),
-      part(C(0.2, 0.34, 1.2, 8), 0x6a4be8, 0.45, 2.35, 1.0, 0, 0, -1.1), part(E(0.2), 0xf2e8ff, 1.0, 2.6, 1.12),
-      part(C(0.2, 0.34, 1.2, 8), 0x6a4be8, 0.45, 2.35, -1.0, 0, 0, -1.1), part(E(0.2), 0xf2e8ff, 1.0, 2.6, -1.12),
-      part(box(0.06, 1.6, 0.5), 0x7df9ff, 1.2, 1.0, 0, 0, 0, 0.33),
+      part(C(0.55, 1.5, 2.6), 0x4a2fc8, 0, 1.3, 0), part(C(1.52, 1.56, 0.22), 0xffd23c, 0, 0.12, 0), part(ringH(1.52, 0.11), 0xffd23c, 0, 0.2, 0), part(C(0.62, 0.8, 0.5), 0x6a4be8, 0, 2.7, 0),
+      part(S(0.72), 0xf2e8ff, 0.05, 3.35, 0), ...eyes(0.68, 3.45, 0.26, 1.3, 0x7df9ff, 0x1a0f3a),
+      part(K(0.5, 1.5), white, 0.42, 2.55, 0, 0, 0, Math.PI + 0.25),
+      part(C(0.62, 0.62, 0.2), 0xffd23c, 0.05, 3.95, 0), part(E(0.14), 0xff4fa0, 0.68, 3.95, 0),
+      ...[0, 1, 2, 3, 4].map((i) => { const a = (i / 5) * TAU; return part(K(0.12, 0.5), 0xffd23c, 0.05 + Math.cos(a) * 0.5, 4.28, Math.sin(a) * 0.5); }),
+      part(C(0.08, 0.08, 4.4), 0x8a5a2a, 0.8, 2.2, 1.25), part(S(0.3), 0x7df9ff, 0.8, 4.55, 1.25), part(T(0.42, 0.07), 0xffd23c, 0.8, 4.55, 1.25, 0, 1.57, 0),
+      part(CP(0.2, 0.8), 0x6a4be8, 0.45, 2.35, 1.0, 0, 0, -1.1), part(E(0.2), 0xf2e8ff, 1.0, 2.6, 1.12),
+      part(CP(0.2, 0.8), 0x6a4be8, 0.45, 2.35, -1.0, 0, 0, -1.1), part(E(0.2), 0xf2e8ff, 1.0, 2.6, -1.12),
+      part(ell(0.08, 1.6, 0.5), 0x7df9ff, 1.2, 1.0, 0, 0, 0, 0.33),
     ]);
     case 8: {   // 千眼之潮：洋红巨球，主眼 + 满身副眼 + 触须
       const p = [
-        part(S(1.7, 20, 14), 0xc22fd0, 0, 2.0, 0), part(S(1.2, 14, 10), 0x8f1fa0, 0, 0.7, 0, 0, 0, 0, 1.25, 0.5, 1.25),
-        part(S(0.85, 14, 10), white, 1.25, 2.1, 0), part(S(0.48, 12, 8), 0xffd23c, 1.82, 2.1, 0), part(S(0.24, 10, 8), ink, 2.16, 2.1, 0),
+        part(S(1.7), 0xc22fd0, 0, 2.0, 0), part(S(1.2), 0x8f1fa0, 0, 0.7, 0, 0, 0, 0, 1.25, 0.5, 1.25),
+        part(S(0.85), white, 1.25, 2.1, 0), part(S(0.48), 0xffd23c, 1.82, 2.1, 0), part(S(0.24), ink, 2.16, 2.1, 0), part(S(0.1), white, 2.33, 2.2, 0.08),
         part(T(1.0, 0.12), 0xffd23c, 0, 3.45, 0, Math.PI / 2, 0, 0),
       ];
       for (let i = 0; i < 10; i++) {
         const th = 0.55 + (i % 5) * 0.42, ph = i * 2.4, dx = Math.sin(th) * Math.cos(ph), dy = Math.cos(th), dz = Math.sin(th) * Math.sin(ph);
         if (dx > 0.7 && Math.abs(dy) < 0.55) continue;
-        p.push(part(E(0.27), white, dx * 1.62, 2 + dy * 1.62, dz * 1.62), part(E(0.13), i % 2 ? 0xffd23c : ink, dx * 1.84, 2 + dy * 1.84, dz * 1.84));
+        p.push(part(sphS(0.27, 12, 8), white, dx * 1.62, 2 + dy * 1.62, dz * 1.62), part(sphS(0.13, 10, 8), i % 2 ? 0xffd23c : ink, dx * 1.84, 2 + dy * 1.84, dz * 1.84));
       }
-      for (let i = 0; i < 8; i++) { const a = (i / 8) * TAU; p.push(part(C(0.1, 0.22, 1.3, 6), 0x8f1fa0, Math.cos(a) * 1.5, 0.45, Math.sin(a) * 1.5, Math.sin(a) * 0.7, 0, -Math.cos(a) * 0.7)); }
+      for (let i = 0; i < 8; i++) { const a = (i / 8) * TAU; p.push(part(CP(0.11, 1.0), 0x8f1fa0, Math.cos(a) * 1.5, 0.45, Math.sin(a) * 1.5, Math.sin(a) * 0.7, 0, -Math.cos(a) * 0.7)); }
       for (let i = 0; i < 6; i++) { const a = (i / 6) * TAU + 0.3; p.push(part(K(0.2, 0.9), 0xff7ad9, Math.cos(a) * 0.9, 3.6, Math.sin(a) * 0.9, Math.sin(a) * 0.6, 0, -Math.cos(a) * 0.6)); }
       return merge(p);
     }
     default: {   // 夜潮之主：暗靛巨袍、金冠、绯红披风、浮游眼
       const p = [
-        part(C(1.0, 2.4, 4.2, 16), 0x1f1650, 0, 2.1, 0), part(C(2.44, 2.5, 0.3, 16), 0xffd23c, 0, 0.16, 0),
-        part(S(1.5, 16, 10), 0x2f2478, -0.1, 3.6, 0, 0, 0, 0, 0.9, 0.6, 1.5), part(S(1.0, 16, 12), 0x3a2d8f, 0.1, 4.9, 0),
+        part(C(1.0, 2.4, 4.2), 0x1f1650, 0, 2.1, 0), part(C(2.44, 2.5, 0.3), 0xffd23c, 0, 0.16, 0), part(ringH(2.44, 0.16), 0xffd23c, 0, 0.28, 0),
+        part(S(1.5), 0x2f2478, -0.1, 3.6, 0, 0, 0, 0, 0.9, 0.6, 1.5), part(S(1.0), 0x3a2d8f, 0.1, 4.9, 0),
         ...eyes(1.0, 5.0, 0.4, 1.5, 0xff4060, 0xfff0a0), part(E(0.2), 0x7df9ff, 1.02, 5.4, 0),
-        part(box(0.3, 3.6, 3.4), 0x8f1d3a, -1.35, 2.4, 0, 0, 0, 0.25),
-        part(C(0.95, 0.95, 0.3, 14), 0xffd23c, 0.1, 5.75, 0),
-        part(S(0.8, 12, 8), 0xffd23c, 1.15, 3.2, 0, 0, 0, 0, 0.5, 1, 1.2), part(S(0.35, 10, 8), 0xff4060, 1.5, 3.2, 0),
-        part(C(0.3, 0.42, 2.4, 8), 0x2f2478, 0.6, 2.9, 1.9, 0, 0, -0.9), part(S(0.42, 10, 8), 0x3a2d8f, 1.55, 2.2, 1.9),
-        part(C(0.3, 0.42, 2.4, 8), 0x2f2478, 0.6, 2.9, -1.9, 0, 0, -0.9), part(S(0.42, 10, 8), 0x3a2d8f, 1.55, 2.2, -1.9),
+        part(ell(0.36, 3.7, 3.5), 0x8f1d3a, -1.35, 2.4, 0, 0, 0, 0.25),
+        part(C(0.95, 0.95, 0.3), 0xffd23c, 0.1, 5.75, 0),
+        part(S(0.8), 0xffd23c, 1.15, 3.2, 0, 0, 0, 0, 0.5, 1, 1.2), part(S(0.35), 0xff4060, 1.5, 3.2, 0),
+        part(CP(0.3, 1.7), 0x2f2478, 0.6, 2.9, 1.9, 0, 0, -0.9), part(S(0.42), 0x3a2d8f, 1.55, 2.2, 1.9),
+        part(CP(0.3, 1.7), 0x2f2478, 0.6, 2.9, -1.9, 0, 0, -0.9), part(S(0.42), 0x3a2d8f, 1.55, 2.2, -1.9),
         part(K(0.3, 1.2), 0xffd23c, -0.1, 4.7, 1.9, 0.5, 0, 0), part(K(0.3, 1.2), 0xffd23c, -0.1, 4.7, -1.9, -0.5, 0, 0),
       ];
-      for (let i = 0; i < 8; i++) { const a = (i / 8) * TAU; p.push(part(K(0.16, i % 2 ? 0.7 : 1.1, 5), 0xffd23c, 0.1 + Math.cos(a) * 0.85, 6.2 + (i % 2 ? 0 : 0.15), Math.sin(a) * 0.85)); }
-      for (let i = 0; i < 6; i++) { const a = (i / 6) * TAU + 0.5, y = 1 + (i % 3) * 0.8, rr = 2.45 - (y / 4.2) * 1.4; p.push(part(E(0.2), 0x7df9ff, Math.cos(a) * rr, y, Math.sin(a) * rr)); }
+      for (let i = 0; i < 8; i++) { const a = (i / 8) * TAU; p.push(part(K(0.16, i % 2 ? 0.7 : 1.1), 0xffd23c, 0.1 + Math.cos(a) * 0.85, 6.2 + (i % 2 ? 0 : 0.15), Math.sin(a) * 0.85)); }
+      for (let i = 0; i < 6; i++) { const a = (i / 6) * TAU + 0.5, y = 1 + (i % 3) * 0.8, rr = 2.45 - (y / 4.2) * 1.4; p.push(part(sphS(0.2, 12, 8), 0x7df9ff, Math.cos(a) * rr, y, Math.sin(a) * rr)); }
       return merge(p);
     }
   }
@@ -197,117 +225,194 @@ function enemyGeo(t) {
 
 /* 精英标记：悬浮金冠（套在精英敌人头顶，随身体一起摆动） */
 function eliteGeo() {
-  const p = [part(new THREE.TorusGeometry(0.34, 0.06, 8, 20), 0xffd23c, 0, 0, 0, Math.PI / 2, 0, 0), part(new THREE.SphereGeometry(0.09, 8, 6), 0xff4fa0, 0.36, 0, 0)];
-  for (let i = 0; i < 5; i++) { const a = (i / 5) * TAU; p.push(part(new THREE.ConeGeometry(0.08, 0.3, 5), 0xffe14a, Math.cos(a) * 0.34, 0.2, Math.sin(a) * 0.34), part(new THREE.SphereGeometry(0.05, 6, 4), i % 2 ? 0x5cf2ff : 0xff4fa0, Math.cos(a) * 0.34, 0.37, Math.sin(a) * 0.34)); }
+  const p = [part(torS(0.34, 0.06).rotateX(Math.PI / 2), 0xffd23c, 0, 0, 0), part(sphS(0.09, 12, 10), 0xff4fa0, 0.36, 0, 0)];
+  for (let i = 0; i < 5; i++) { const a = (i / 5) * TAU; p.push(part(coneS(0.08, 0.3, 12), 0xffe14a, Math.cos(a) * 0.34, 0.2, Math.sin(a) * 0.34), part(sphS(0.05, 10, 8), i % 2 ? 0x5cf2ff : 0xff4fa0, Math.cos(a) * 0.34, 0.37, Math.sin(a) * 0.34)); }
   return merge(p);
 }
 const ELITE_H = [1.74, 1.52, 2.08, 2.12, 1.02, 0.7];   // 各类型头顶高度（未缩放）
 
-/* 角色模型（8 个：圆润高细分，全部朝 +X；下标与 data.js 的 CHARS 一致） */
-function charGeo(i) {
+/* 角色骨架（8 个职业）：圆润高细分卡通人偶；头 / 手臂 / 腿各带枢轴（跑动 / 待机动画用），全部朝 +X；下标与 data.js 的 CHARS 一致 */
+function charRig(i, mat) {
   const c = CHARS[i].color, skin = 0xf8d0a8, ink = 0x1b1d2e, white = 0xffffff, gold = 0xffd23c, wood = 0x8a5a2a, steel = 0xdfe8f2;
-  const S = (r) => new THREE.SphereGeometry(r, 18, 12);
-  const C = (rt, rb, h, seg = 16) => new THREE.CylinderGeometry(rt, rb, h, seg);
-  const K = (r, h, seg = 16) => new THREE.ConeGeometry(r, h, seg);
-  const T = (R, r, arc = TAU) => new THREE.TorusGeometry(R, r, 8, 22, arc);
-  const face = (ec = ink) => [   // 头 + 眼睛 + 腮红
-    part(S(0.31), skin, 0, 1.52, 0, 0, 0, 0, 1, 0.96, 1),
-    part(S(0.085), white, 0.25, 1.56, 0.125, 0, 0, 0, 0.7, 1.15, 1), part(S(0.085), white, 0.25, 1.56, -0.125, 0, 0, 0, 0.7, 1.15, 1),
-    part(S(0.05), ec, 0.305, 1.555, 0.12, 0, 0, 0, 0.6, 1.2, 1), part(S(0.05), ec, 0.305, 1.555, -0.12, 0, 0, 0, 0.6, 1.2, 1),
-    part(S(0.055), 0xff9aa8, 0.22, 1.43, 0.215, 0, 0, 0, 0.6, 0.6, 1), part(S(0.055), 0xff9aa8, 0.22, 1.43, -0.215, 0, 0, 0, 0.6, 0.6, 1),
+  const mesh = (parts) => { const m = new THREE.Mesh(merge(parts), mat); m.castShadow = true; return m; };
+  const face = (ec = ink) => [   // 头 + 耳 + 眼白 + 瞳孔 + 高光 + 腮红 + 微笑
+    part(sphS(0.33, 22, 16), skin, 0, 0.24, 0, 0, 0, 0, 1, 0.95, 1),
+    part(sphS(0.062, 10, 8), skin, -0.02, 0.21, 0.315), part(sphS(0.062, 10, 8), skin, -0.02, 0.21, -0.315),
+    part(sphS(0.085, 14, 10), white, 0.262, 0.27, 0.125, 0, 0, 0, 0.62, 1.2, 1), part(sphS(0.085, 14, 10), white, 0.262, 0.27, -0.125, 0, 0, 0, 0.62, 1.2, 1),
+    part(sphS(0.052, 12, 8), ec, 0.305, 0.265, 0.122, 0, 0, 0, 0.6, 1.25, 1), part(sphS(0.052, 12, 8), ec, 0.305, 0.265, -0.122, 0, 0, 0, 0.6, 1.25, 1),
+    part(sphS(0.023, 8, 6), white, 0.334, 0.305, 0.104), part(sphS(0.023, 8, 6), white, 0.334, 0.305, -0.104),
+    part(sphS(0.06, 12, 8), 0xff9aa8, 0.235, 0.14, 0.205, 0, 0, 0, 0.55, 0.55, 1), part(sphS(0.06, 12, 8), 0xff9aa8, 0.235, 0.14, -0.205, 0, 0, 0, 0.55, 0.55, 1),
+    part(smileGeo(0.05), 0x8a2f3c, 0.318, 0.15, 0),
   ];
-  const body = (top, leg, boot, sleeve = top, glove = skin) => [   // 腿 + 靴 + 躯干 + 肩 + 手臂 + 手
-    part(S(0.115), leg, 0, 0.3, 0.15, 0, 0, 0, 1, 2.1, 1), part(S(0.115), leg, 0, 0.3, -0.15, 0, 0, 0, 1, 2.1, 1),
-    part(S(0.13), boot, 0.05, 0.08, 0.15, 0, 0, 0, 1.35, 0.62, 1), part(S(0.13), boot, 0.05, 0.08, -0.15, 0, 0, 0, 1.35, 0.62, 1),
-    part(C(0.27, 0.34, 0.62), top, 0, 0.87, 0), part(S(0.3), top, 0, 1.1, 0, 0, 0, 0, 1, 0.45, 1.15),
-    part(S(0.095), sleeve, 0.02, 0.93, 0.4, -0.3, 0, 0, 1, 2.4, 1), part(S(0.095), sleeve, 0.02, 0.93, -0.4, 0.3, 0, 0, 1, 2.4, 1),
-    part(S(0.095), glove, 0.02, 0.7, 0.475), part(S(0.095), glove, 0.02, 0.7, -0.475),
+  const torso = (top, pants, belt, buckle = gold) => [   // 上衣 + 胯 + 腰带 + 肩
+    part(capGeo(0.235, 0.3, 18), top, 0, 0.93, 0, 0, 0, 0, 1, 1, 1.12),
+    part(sphS(0.27, 18, 12), pants, 0, 0.6, 0, 0, 0, 0, 1, 0.62, 1.12),
+    part(ringH(0.262, 0.042), belt, 0, 0.69, 0), part(sphS(0.05, 10, 8), buckle, 0.265, 0.69, 0, 0, 0, 0, 0.6, 1, 1.2),
+    part(sphS(0.25, 16, 10), top, 0, 1.15, 0, 0, 0, 0, 1, 0.42, 1.22),
   ];
-  // 手持武器：以手为原点、沿角度 a 伸出；y() 放 Y 轴几何（杆/锥），x() 放 X 轴几何（刃/板）
-  const hand = (a, hx = 0.02, hy = 0.72, hz = 0.475) => {
-    const at = (d, u, s) => [hx + Math.cos(a) * d - Math.sin(a) * u, hy + Math.sin(a) * d + Math.cos(a) * u, hz + s];
-    return {
-      y: (geo, col, d = 0, u = 0, s = 0) => part(geo, col, ...at(d, u, s), 0, 0, a - Math.PI / 2),
-      x: (geo, col, d = 0, u = 0, s = 0) => part(geo, col, ...at(d, u, s), 0, 0, a),
-    };
+  const leg = (pants, shoe, cuff) => {   // 枢轴在胯：裤腿 + 靴
+    const p = [part(capGeo(0.105, 0.28, 14), pants, 0, -0.2, 0), part(ell(0.3, 0.17, 0.2), shoe, 0.045, -0.47, 0)];
+    if (cuff) p.push(part(ringH(0.112, 0.034), cuff, 0, -0.39, 0));
+    return p;
   };
+  const arm = (sleeve, glove, cuff) => {   // 枢轴在肩：袖子 + 手
+    const p = [part(capGeo(0.085, 0.28, 14), sleeve, 0, -0.17, 0), part(sphS(0.095, 12, 10), glove, 0, -0.42, 0)];
+    if (cuff) p.push(part(ringH(0.092, 0.03), cuff, 0, -0.33, 0));
+    return p;
+  };
+  const hold = (ps, rz = 0) => xf(ps, 0, -0.42, 0, 0, 0, rz);   // 武器装到手上（武器自身 +Y 为指向）
+  const root = new THREE.Group(), T = new THREE.Group(), H = new THREE.Group(), AL = new THREE.Group(), AR = new THREE.Group(), LL = new THREE.Group(), LR = new THREE.Group();
+  H.position.set(0, 1.3, 0); AL.position.set(0, 1.13, -0.33); AR.position.set(0, 1.13, 0.33); LL.position.set(0, 0.56, -0.135); LR.position.set(0, 0.56, 0.135);
+  root.add(T, LL, LR); T.add(H, AL, AR);
+  const body = [], head = [], aL = [], aR = [], lL = [], lR = [];
+  let restL = 0, restR = 0.3;
   switch (i) {
-    case 0: {   // 剑客：蓝衣、白围巾、棕刺猬头、长剑
-      const h = hand(0.55), tip = K(0.09, 0.24, 4); tip.scale(1, 1, 0.35);
-      return merge([...body(c, 0x2b3a55, 0x7a4a2a, 0x2f8fd8), ...face(),
-        part(C(0.345, 0.345, 0.09), white, 0, 0.62, 0), part(S(0.33), 0x8a4f2a, -0.05, 1.57, 0),
-        part(K(0.11, 0.3, 8), 0x8a4f2a, 0.1, 1.88, 0, 0, 0, -0.5), part(K(0.11, 0.32, 8), 0x9c5a30, -0.08, 1.92, 0.12, 0.4, 0, 0.2), part(K(0.11, 0.32, 8), 0x9c5a30, -0.08, 1.92, -0.12, -0.4, 0, 0.2), part(K(0.12, 0.34, 8), 0x8a4f2a, -0.24, 1.84, 0, 0, 0, 0.9),
-        part(C(0.29, 0.29, 0.07), 0xff4d5e, 0, 1.69, 0), part(T(0.25, 0.075), white, 0, 1.24, 0, 1.57, 0, 0),
-        part(box(0.75, 0.07, 0.18), white, -0.5, 1.22, 0.12, 0, 0.35, 0.2), part(box(0.55, 0.07, 0.16), 0xe6f2ff, -0.42, 1.1, -0.12, 0, -0.35, -0.25),
-        h.y(C(0.035, 0.035, 0.3, 8), wood, 0), h.x(box(0.07, 0.36, 0.1), gold, 0.17), h.y(S(0.05), 0x4fd1ff, 0.17, 0, 0.06),
-        h.x(box(1.1, 0.13, 0.045), 0xeef8ff, 0.76), h.x(box(1.0, 0.05, 0.05), 0xbfe6ff, 0.74, 0.05), h.y(tip, 0xeef8ff, 1.43)]);
+    case 0: {   // 剑客：蓝衣白围巾、棕刺猬头红头带、长剑
+      body.push(...torso(0x2f8fd8, 0x2b3a55, 0x8a5a2a), part(ringH(0.24, 0.075), white, 0, 1.27, 0),
+        part(capGeo(0.06, 0.34, 10), white, -0.42, 1.18, 0.09, 0, 0, 1.9, 1, 1, 0.45), part(capGeo(0.055, 0.28, 10), 0xe6f2ff, -0.38, 1.1, -0.1, 0, 0, 2.1, 1, 1, 0.45));
+      head.push(...face(), part(dome(0.352, 0.45), 0x8a4f2a, 0, 0.25, 0, 0, 0, 0.45),
+        part(coneS(0.11, 0.3, 12), 0x8a4f2a, 0.12, 0.62, 0, 0, 0, -0.5), part(coneS(0.11, 0.32, 12), 0x9c5a30, -0.06, 0.66, 0.13, 0.4, 0, 0.2), part(coneS(0.11, 0.32, 12), 0x9c5a30, -0.06, 0.66, -0.13, -0.4, 0, 0.2),
+        part(coneS(0.12, 0.34, 12), 0x8a4f2a, -0.25, 0.58, 0, 0, 0, 0.9), part(coneS(0.1, 0.26, 12), 0x9c5a30, 0.2, 0.52, 0.11, 0.3, 0, -0.9),
+        part(ringH(0.34, 0.032), 0xff4d5e, 0, 0.41, 0, 0, 0, 0.25), part(capGeo(0.035, 0.24, 8), 0xff4d5e, -0.42, 0.3, 0.06, 0, 0, 1.9), part(capGeo(0.035, 0.2, 8), 0xff4d5e, -0.4, 0.26, -0.05, 0, 0, 2.2));
+      aR.push(...arm(0x2f8fd8, skin, white), ...hold([
+        part(capGeo(0.032, 0.2, 10), wood, 0, 0, 0), part(sphS(0.05, 10, 8), gold, 0, -0.14, 0),
+        part(ell(0.34, 0.08, 0.13), gold, 0, 0.15, 0), part(sphS(0.042, 10, 8), 0x4fd1ff, 0, 0.15, 0.06), part(sphS(0.042, 10, 8), 0x4fd1ff, 0, 0.15, -0.06),
+        part(capGeo(0.06, 0.95, 12), 0xeef8ff, 0, 0.7, 0, 0, 0, 0, 1, 1, 0.26), part(capGeo(0.03, 0.8, 8), 0xbfe6ff, 0, 0.68, 0, 0, 0, 0, 1, 1, 0.75),
+        part(coneS(0.06, 0.22, 12), 0xeef8ff, 0, 1.29, 0, 0, 0, 0, 1, 1, 0.26)], -0.85));
+      aL.push(...arm(0x2f8fd8, skin, white)); lL.push(...leg(0x2b3a55, 0x7a4a2a)); lR.push(...leg(0x2b3a55, 0x7a4a2a));
+      restR = 0.35;
+      break;
     }
-    case 1: {   // 法师：紫长袍、尖顶帽、火焰法杖
-      const h = hand(1.25);
-      return merge([...body(c, 0x5a3a8a, 0x7a45c0, 0x9a5ae0), ...face(0x5a2aa0),
-        part(K(0.56, 1.16, 20), c, 0, 0.58, 0), part(T(0.53, 0.05), gold, 0, 0.06, 0, 1.57, 0, 0), part(C(0.36, 0.4, 0.1), gold, 0, 0.66, 0),
-        part(C(0.56, 0.56, 0.05, 24), 0x7a45c0, 0, 1.75, 0), part(C(0.3, 0.34, 0.1, 20), gold, 0, 1.82, 0), part(K(0.33, 0.85, 20), 0x7a45c0, -0.07, 2.2, 0, 0, 0, 0.22),
-        part(K(0.1, 0.3, 8), 0x9a5ae0, -0.27, 2.62, 0, 0, 0, 1.1), part(ico(0.08, 1), gold, -0.42, 2.68, 0),
-        part(S(0.33), 0xf2f2ff, -0.06, 1.55, 0), part(K(0.13, 0.34, 10), 0xf2f2ff, 0.24, 1.3, 0, 0, 0, 3.0),
-        h.y(C(0.04, 0.04, 1.75, 10), wood, 0.3), h.y(T(0.2, 0.035), gold, 1.22, 0, 0, 0, 0, 0), h.y(S(0.19), 0xff7a1c, 1.24), h.y(S(0.11), 0xffe45c, 1.24, 0, 0.1),
-        h.y(K(0.08, 0.26, 8), 0xffa63c, 1.44), h.y(K(0.07, 0.22, 8), 0xffd23c, 1.4, 0.1), h.y(K(0.07, 0.22, 8), 0xffd23c, 1.4, -0.1)]);
+    case 1: {   // 法师：紫长袍金边、弯尖帽、银白长发、火焰法杖
+      body.push(...torso(0x9a5ae0, 0x5a3a8a, gold), part(cylS(0.27, 0.56, 0.66, 24), 0x7a45c0, 0, 0.36, 0), part(ringH(0.56, 0.045), gold, 0, 0.06, 0), part(ringH(0.25, 0.06), 0xf2f2ff, 0, 1.27, 0));
+      head.push(...face(0x5a2aa0), part(dome(0.352, 0.5), 0xf2f2ff, 0, 0.25, 0, 0, 0, 0.55), part(ell(0.3, 0.5, 0.5), 0xf2f2ff, -0.24, 0.12, 0),
+        part(capGeo(0.05, 0.26, 10), 0xf2f2ff, 0.2, 0.02, 0.27, 0, 0, 0.15), part(capGeo(0.05, 0.26, 10), 0xf2f2ff, 0.2, 0.02, -0.27, 0, 0, 0.15),
+        part(cylS(0.56, 0.58, 0.05, 28), 0x7a45c0, -0.02, 0.5, 0, 0, 0, 0.12), part(ringH(0.575, 0.03), 0x5a3a8a, -0.02, 0.5, 0, 0, 0, 0.12),
+        part(cylS(0.3, 0.35, 0.1, 22), gold, -0.03, 0.57, 0, 0, 0, 0.12), part(coneS(0.33, 0.8, 22), 0x7a45c0, -0.1, 0.98, 0, 0, 0, 0.28),
+        part(coneS(0.11, 0.36, 12), 0x9a5ae0, -0.3, 1.36, 0, 0, 0, 1.0), part(sphS(0.085, 12, 10), gold, -0.46, 1.44, 0));
+      aR.push(...arm(0x9a5ae0, skin, gold), ...hold([
+        part(capGeo(0.035, 1.5, 10), wood, 0, 0.45, 0), part(sphS(0.06, 10, 8), gold, 0, -0.33, 0), part(ringH(0.2, 0.035), gold, 0, 1.3, 0),
+        part(sphS(0.17, 16, 12), 0xff7a1c, 0, 1.3, 0), part(sphS(0.1, 12, 10), 0xffe45c, 0.06, 1.34, 0.06),
+        part(coneS(0.09, 0.26, 12), 0xffa63c, 0, 1.52, 0), part(coneS(0.07, 0.2, 10), 0xffd23c, 0, 1.46, 0.1), part(coneS(0.07, 0.2, 10), 0xffd23c, 0, 1.46, -0.1)], -0.3));
+      aL.push(...arm(0x9a5ae0, skin, gold)); lL.push(...leg(0x5a3a8a, 0x7a45c0)); lR.push(...leg(0x5a3a8a, 0x7a45c0));
+      break;
     }
-    case 2: {   // 游侠：绿衣、尖帽红羽、长弓、箭袋
-      return merge([...body(c, 0x5a4630, 0x3a2a1a, 0x3fae62), ...face(0x2f6a35),
-        part(C(0.345, 0.345, 0.09), 0x8a5a2a, 0, 0.62, 0), part(box(0.1, 0.1, 0.05), gold, 0.34, 0.62, 0),
-        part(S(0.33), 0xd9822b, -0.05, 1.56, 0), part(K(0.4, 0.66, 16), 0x2f8a4a, -0.08, 1.82, 0, 0, 0, 0.3), part(C(0.36, 0.36, 0.06, 20), 0x2f8a4a, -0.02, 1.62, 0, 0, 0, 0.12),
-        part(K(0.06, 0.5, 8), 0xff4d5e, -0.24, 2.0, 0.2, 0.35, 0, 0.6), part(K(0.05, 0.34, 8), 0xffe45c, -0.34, 1.94, 0.14, 0.35, 0, 0.8),
-        part(T(0.56, 0.04, Math.PI), wood, 0.16, 0.95, 0.5, 0, 0, -Math.PI / 2), part(C(0.012, 0.012, 1.1, 6), 0xf2f2e8, 0.16, 0.95, 0.5), part(K(0.05, 0.14, 6), gold, 0.72, 0.95, 0.5, 0, 0, -Math.PI / 2),
-        part(C(0.11, 0.1, 0.55, 12), 0x8a5a2a, -0.3, 1.05, -0.14, 0, 0, 0.3), part(K(0.05, 0.16, 6), 0xff4d5e, -0.4, 1.38, -0.1, 0, 0, 0.3), part(K(0.05, 0.16, 6), white, -0.36, 1.38, -0.2, 0, 0, 0.3)]);
+    case 2: {   // 游侠：绿衣、尖帽红羽、橙发马尾、长弓 + 箭袋
+      body.push(...torso(0x3fae62, 0x5a4630, 0x8a5a2a), part(ringH(0.25, 0.06), 0x2f8a4a, 0, 1.27, 0),
+        part(cylS(0.1, 0.085, 0.56, 14), 0x8a5a2a, -0.3, 1.0, -0.16, 0, 0, 0.3), part(ringH(0.097, 0.02), gold, -0.36, 1.24, -0.16, 0, 0, 0.3),
+        part(coneS(0.045, 0.16, 8), 0xff4d5e, -0.4, 1.37, -0.13, 0, 0, 0.3), part(coneS(0.045, 0.16, 8), white, -0.37, 1.38, -0.2, 0, 0, 0.3));
+      head.push(...face(0x2f6a35), part(dome(0.35, 0.5), 0xd9822b, 0, 0.25, 0, 0, 0, 0.6), part(capGeo(0.07, 0.3, 10), 0xd9822b, -0.42, 0.2, 0, 0, 0, 2.2),
+        part(cylS(0.37, 0.37, 0.06, 24), 0x2f8a4a, -0.02, 0.43, 0, 0, 0, 0.12), part(coneS(0.37, 0.7, 22), 0x2f8a4a, -0.12, 0.78, 0, 0, 0, 0.35),
+        part(coneS(0.05, 0.56, 10), 0xff4d5e, -0.26, 0.72, 0.26, 0.35, 0, 0.75, 1, 1, 0.4), part(coneS(0.04, 0.38, 10), 0xffe45c, -0.34, 0.62, 0.2, 0.35, 0, 0.95, 1, 1, 0.4));
+      aR.push(...arm(0x3fae62, skin, 0x8a5a2a), ...hold([
+        part(torS(0.56, 0.038, Math.PI), wood, -0.56, 0, 0, 0, 0, -Math.PI / 2), part(capGeo(0.05, 0.14, 10), 0x2f6a35, 0, 0, 0),
+        part(cylS(0.012, 0.012, 1.12, 6), 0xf2f2e8, -0.56, 0, 0),
+        part(cylS(0.016, 0.016, 0.85, 6), 0xd9c39a, -0.16, 0, 0, 0, 0, Math.PI / 2), part(coneS(0.045, 0.14, 10), steel, 0.33, 0, 0, 0, 0, -Math.PI / 2),
+        part(coneS(0.05, 0.14, 8), 0xff4d5e, -0.52, 0.04, 0, 0, 0, Math.PI / 2), part(coneS(0.05, 0.14, 8), white, -0.52, -0.04, 0, 0, 0, Math.PI / 2)], 0));
+      aL.push(...arm(0x3fae62, skin, 0x8a5a2a)); lL.push(...leg(0x5a4630, 0x3a2a1a, 0x8a5a2a)); lR.push(...leg(0x5a4630, 0x3a2a1a, 0x8a5a2a));
+      restR = 0.15;
+      break;
     }
-    case 3: {   // 圣骑士：银甲、金盔红缨、圆盾、战锤
-      const h = hand(1.1);
-      return merge([...body(steel, 0x8b97a6, gold, 0xffd866, steel), ...face(0x2a4a9a),
-        part(C(0.36, 0.36, 0.1), gold, 0, 0.62, 0), part(S(0.1), 0xff5a4a, 0.33, 0.9, 0), part(box(0.06, 0.3, 0.3), gold, 0.27, 0.92, 0),
-        part(C(0.27, 0.33, 0.22, 20), steel, 0, 1.72, 0), part(S(0.33), steel, 0, 1.76, 0, 0, 0, 0, 1, 0.5, 1), part(box(0.1, 0.34, 0.05), steel, 0.02, 1.52, 0.31), part(box(0.1, 0.34, 0.05), steel, 0.02, 1.52, -0.31),
-        part(C(0.335, 0.335, 0.06, 20), gold, 0, 1.64, 0), part(K(0.1, 0.46, 10), 0xff4d5e, -0.08, 2.02, 0, 0, 0, 0.5), part(K(0.08, 0.34, 10), 0xff7a6a, -0.2, 1.92, 0, 0, 0, 1.1),
-        part(C(0.42, 0.42, 0.07, 24), white, 0.1, 0.92, -0.52, 1.57, 0, 0), part(T(0.42, 0.045), gold, 0.1, 0.92, -0.55, 0, 0, 0), part(S(0.12), gold, 0.1, 0.92, -0.58), part(box(0.1, 0.6, 0.04), gold, 0.1, 0.92, -0.565), part(box(0.6, 0.1, 0.04), gold, 0.1, 0.92, -0.565),
-        h.y(C(0.045, 0.045, 1.05, 10), wood, 0.3), h.y(box(0.26, 0.3, 0.26), steel, 0.88), h.y(box(0.3, 0.08, 0.3), gold, 0.88), h.y(S(0.06), gold, 1.06)]);
+    case 3: {   // 圣骑士：银甲金边、金盔红缨、圆盾、战锤
+      body.push(...torso(steel, 0x8b97a6, gold), part(capGeo(0.03, 0.26, 8), gold, 0.245, 0.98, 0), part(capGeo(0.03, 0.2, 8), gold, 0.25, 1.0, 0, Math.PI / 2, 0, 0),
+        part(sphS(0.08, 10, 8), 0xff5a4a, 0.262, 1.0, 0), part(ringH(0.25, 0.07), gold, 0, 1.27, 0));
+      head.push(...face(0x2a4a9a), part(dome(0.36, 0.42), steel, 0, 0.25, 0, 0, 0, 0.3), part(ringH(0.35, 0.03), gold, -0.026, 0.336, 0, 0, 0, 0.3),
+        part(ell(0.16, 0.26, 0.1), steel, 0.02, 0.13, 0.3), part(ell(0.16, 0.26, 0.1), steel, 0.02, 0.13, -0.3),
+        part(capGeo(0.075, 0.34, 10), 0xff4d5e, -0.08, 0.63, 0, 0, 0, 0.9), part(sphS(0.09, 10, 8), 0xff7a6a, -0.3, 0.5, 0));
+      aR.push(...arm(0xffd866, steel, gold), part(sphS(0.13, 14, 10), gold, 0, 0.02, 0.02), ...hold([
+        part(capGeo(0.04, 1.0, 10), wood, 0, 0.35, 0), part(sphS(0.06, 10, 8), gold, 0, -0.17, 0),
+        part(cylS(0.13, 0.13, 0.36, 18), steel, 0, 0.92, 0, 0, 0, Math.PI / 2), part(ringH(0.135, 0.03), gold, 0.12, 0.92, 0, 0, 0, Math.PI / 2), part(ringH(0.135, 0.03), gold, -0.12, 0.92, 0, 0, 0, Math.PI / 2),
+        part(coneS(0.06, 0.2, 10), gold, 0, 1.12, 0)], -0.55));
+      aL.push(...arm(0xffd866, steel, gold), part(sphS(0.13, 14, 10), gold, 0, 0.02, -0.02),
+        ...xf([   // 圆盾朝左前方（略转 29°），俯视镜头下也能看清盾面
+          part(discZ(0.42, 0.07, 28), white, 0, 0, 0), part(torS(0.42, 0.045), gold, 0, 0, -0.02), part(sphS(0.11, 12, 10), gold, 0, 0, -0.05, 0, 0, 0, 1, 1, 0.6),
+          part(capGeo(0.035, 0.56, 8), gold, 0, 0, -0.045), part(capGeo(0.035, 0.56, 8), gold, 0, 0, -0.045, 0, 0, Math.PI / 2)], 0.07, -0.3, -0.2, 0, -0.5, 0));
+      lL.push(...leg(0x8b97a6, gold)); lR.push(...leg(0x8b97a6, gold));
+      restR = 0.3; restL = -0.1;
+      break;
     }
     case 4: {   // 雷电使：黄衣、金色闪电刺猬头、蓝披风、水晶雷杖
-      const h = hand(1.25);
-      return merge([...body(c, 0x3a4a8a, 0x2a3566, 0xffd23c), ...face(0x2a5ad0),
-        part(C(0.35, 0.35, 0.1), 0x3a5ad0, 0, 0.62, 0), part(box(0.08, 0.75, 0.62), 0x3a5ad0, -0.31, 0.85, 0, 0, 0, -0.14), part(box(0.08, 0.4, 0.5), 0x4a6ae0, -0.38, 0.5, 0, 0, 0, -0.4),
-        part(S(0.33), 0xfff27a, -0.05, 1.57, 0),
-        part(K(0.12, 0.5, 6), 0xffe45c, 0.12, 1.94, 0, 0, 0, -0.55), part(K(0.12, 0.56, 6), 0xfff27a, -0.04, 2.0, 0, 0, 0, 0.1), part(K(0.11, 0.46, 6), 0xffe45c, -0.2, 1.9, 0.14, 0.5, 0, 0.5), part(K(0.11, 0.46, 6), 0xffe45c, -0.2, 1.9, -0.14, -0.5, 0, 0.5), part(K(0.1, 0.4, 6), 0xfff27a, -0.32, 1.76, 0, 0, 0, 1.2),
-        part(C(0.295, 0.295, 0.06, 20), 0x3a5ad0, 0, 1.69, 0),
-        h.y(C(0.035, 0.035, 1.85, 10), 0x8fa3b8, 0.35), h.y(S(0.18), 0x7df9ff, 1.32), h.y(S(0.1), white, 1.32, 0, 0.1),
-        h.y(K(0.06, 0.42, 4), 0xffe45c, 1.3, 0.2), h.y(K(0.06, 0.42, 4), 0xffe45c, 1.3, -0.2), h.y(T(0.21, 0.03), 0x8fa3b8, 1.12)]);
+      body.push(...torso(0xffd23c, 0x3a4a8a, 0x3a5ad0, 0xffe45c), part(ell(0.14, 0.95, 0.72), 0x3a5ad0, -0.33, 0.78, 0, 0, 0, -0.12), part(ell(0.12, 0.5, 0.6), 0x4a6ae0, -0.4, 0.36, 0, 0, 0, -0.35), part(ringH(0.25, 0.07), 0x3a5ad0, 0, 1.27, 0));
+      head.push(...face(0x2a5ad0), part(dome(0.35, 0.46), 0xfff27a, 0, 0.25, 0, 0, 0, 0.45),
+        part(coneS(0.12, 0.5, 12), 0xffe45c, 0.14, 0.68, 0, 0, 0, -0.55), part(coneS(0.12, 0.56, 12), 0xfff27a, -0.04, 0.76, 0, 0, 0, 0.1),
+        part(coneS(0.11, 0.46, 12), 0xffe45c, -0.2, 0.64, 0.15, 0.5, 0, 0.5), part(coneS(0.11, 0.46, 12), 0xffe45c, -0.2, 0.64, -0.15, -0.5, 0, 0.5),
+        part(coneS(0.1, 0.4, 12), 0xfff27a, -0.33, 0.5, 0, 0, 0, 1.2), part(ringH(0.34, 0.032), 0x3a5ad0, 0, 0.41, 0, 0, 0, 0.25));
+      aR.push(...arm(0xffd23c, skin, 0x3a5ad0), ...hold([
+        part(capGeo(0.032, 1.7, 10), 0x8fa3b8, 0, 0.4, 0), part(ringH(0.2, 0.03), 0x8fa3b8, 0, 1.2, 0),
+        part(ell(0.26, 0.42, 0.26), 0x7df9ff, 0, 1.42, 0), part(sphS(0.07, 10, 8), white, 0.07, 1.5, 0.08),
+        part(coneS(0.05, 0.36, 8), 0xffe45c, 0, 1.42, 0.2, 0.5, 0, 0), part(coneS(0.05, 0.36, 8), 0xffe45c, 0, 1.42, -0.2, -0.5, 0, 0), part(coneS(0.05, 0.3, 8), 0xfff27a, 0, 1.74, 0)], -0.3));
+      aL.push(...arm(0xffd23c, skin, 0x3a5ad0)); lL.push(...leg(0x3a4a8a, 0x2a3566)); lR.push(...leg(0x3a4a8a, 0x2a3566));
+      break;
     }
     case 5: {   // 毒术士：墨绿外套、宽檐帽、圆眼镜、冒泡毒药瓶
-      const h = hand(0.95);
-      return merge([...body(0x2f6a3a, 0x2a2f3a, 0x1c2a22, 0x3f8a4a), ...face(0x2f6a3a),
-        part(C(0.35, 0.35, 0.09), 0x1c3a22, 0, 0.62, 0), part(C(0.06, 0.06, 0.18, 10), 0xff5fa8, 0.22, 0.6, 0.3), part(C(0.06, 0.06, 0.18, 10), 0x7df9ff, -0.05, 0.6, 0.35),
-        part(C(0.54, 0.54, 0.05, 24), 0x1c3a22, 0, 1.75, 0), part(C(0.25, 0.3, 0.34, 20), 0x24502c, 0, 1.93, 0), part(C(0.305, 0.305, 0.07, 20), 0x7be36a, 0, 1.81, 0),
-        part(S(0.33), 0x3a2a4a, -0.06, 1.55, 0), part(T(0.1, 0.022), gold, 0.285, 1.56, 0.125, 0, 1.57, 0), part(T(0.1, 0.022), gold, 0.285, 1.56, -0.125, 0, 1.57, 0),
-        h.y(S(0.2), 0x7be36a, 0.26), h.y(S(0.13), 0xc8ff8a, 0.26, 0, 0.1), h.y(C(0.07, 0.1, 0.22, 12), 0xdfffe6, 0.5), h.y(C(0.075, 0.075, 0.08, 12), wood, 0.64),
-        h.y(S(0.05), 0xc8ff8a, 0.5, 0.1, 0.06), h.y(S(0.04), 0xc8ff8a, 0.42, -0.08, 0.1), h.y(S(0.035), 0x7be36a, 0.66, 0.06, 0.02)]);
+      body.push(...torso(0x2f6a3a, 0x2a2f3a, 0x1c3a22, 0x7be36a), part(ringH(0.25, 0.06), 0x1c3a22, 0, 1.27, 0),
+        part(cylS(0.055, 0.055, 0.15, 10), 0xff5fa8, 0.2, 0.55, 0.3), part(sphS(0.04, 8, 6), 0xdfffe6, 0.2, 0.65, 0.3),
+        part(cylS(0.055, 0.055, 0.15, 10), 0x7df9ff, -0.06, 0.55, 0.33), part(sphS(0.04, 8, 6), 0xdfffe6, -0.06, 0.65, 0.33));
+      head.push(...face(0x2f6a3a), part(dome(0.35, 0.5), 0x3a2a4a, 0, 0.25, 0, 0, 0, 0.55), part(ell(0.26, 0.42, 0.5), 0x3a2a4a, -0.22, 0.1, 0),
+        part(torS(0.105, 0.02), gold, 0.3, 0.27, 0.125, 0, Math.PI / 2, 0), part(torS(0.105, 0.02), gold, 0.3, 0.27, -0.125, 0, Math.PI / 2, 0), part(capGeo(0.015, 0.06, 6), gold, 0.31, 0.27, 0, Math.PI / 2, 0, 0),
+        part(cylS(0.56, 0.58, 0.05, 28), 0x1c3a22, -0.02, 0.5, 0, 0, 0, 0.1), part(cylS(0.24, 0.3, 0.34, 22), 0x24502c, -0.03, 0.68, 0, 0, 0, 0.1), part(cylS(0.305, 0.315, 0.07, 22), 0x7be36a, -0.035, 0.6, 0, 0, 0, 0.1),
+        part(sphS(0.06, 10, 8), 0x7be36a, 0.28, 0.61, 0, 0, 0, 0, 1, 1, 0.5));
+      aR.push(...arm(0x3f8a4a, 0x2a2f3a, 0x1c3a22), ...hold([
+        part(sphS(0.2, 18, 14), 0x7be36a, 0, 0.2, 0), part(sphS(0.12, 12, 10), 0xc8ff8a, 0.07, 0.25, 0.09),
+        part(cylS(0.065, 0.09, 0.2, 14), 0xdfffe6, 0, 0.44, 0), part(cylS(0.075, 0.075, 0.07, 14), wood, 0, 0.57, 0),
+        part(sphS(0.055, 10, 8), 0xc8ff8a, 0.06, 0.72, 0.05), part(sphS(0.04, 8, 6), 0xc8ff8a, -0.07, 0.82, 0.04), part(sphS(0.03, 8, 6), 0x7be36a, 0.02, 0.94, 0)], 0.25));
+      aL.push(...arm(0x3f8a4a, 0x2a2f3a, 0x1c3a22)); lL.push(...leg(0x2a2f3a, 0x1c2a22)); lR.push(...leg(0x2a2f3a, 0x1c2a22));
+      restR = 0.55;
+      break;
     }
-    case 6: {   // 影刃：夜行衣、面罩、红头带、双匕首
-      const r = hand(0.45, 0.02, 0.72, 0.475), l = hand(0.45, 0.02, 0.72, -0.475);
-      return merge([...body(0x2a2a36, 0x16161c, 0x16161c, 0x34344a, 0x2a2a36), ...face(c),
-        part(C(0.31, 0.29, 0.2, 20), 0x2a2a36, 0, 1.39, 0), part(S(0.33), 0x16161c, -0.05, 1.57, 0), part(K(0.11, 0.55, 10), 0x16161c, -0.55, 1.45, 0, 0, 0, 2.0),
-        part(C(0.295, 0.295, 0.06, 20), c, 0, 1.69, 0), part(box(0.5, 0.06, 0.1), c, -0.45, 1.68, 0.08, 0, 0.3, 0.25), part(box(0.4, 0.06, 0.1), c, -0.4, 1.6, -0.08, 0, -0.3, -0.3),
-        part(T(0.26, 0.08), c, 0, 1.24, 0, 1.57, 0, 0), part(box(0.55, 0.07, 0.18), c, -0.42, 1.18, 0.1, 0, 0.3, 0.3),
-        r.y(C(0.03, 0.03, 0.16, 8), 0x16161c, 0), r.x(box(0.05, 0.2, 0.07), c, 0.09), r.x(box(0.52, 0.1, 0.03), 0xeef8ff, 0.37), r.y(K(0.05, 0.16, 4), 0xeef8ff, 0.71),
-        l.y(C(0.03, 0.03, 0.16, 8), 0x16161c, 0), l.x(box(0.05, 0.2, 0.07), c, 0.09), l.x(box(0.52, 0.1, 0.03), 0xeef8ff, 0.37), l.y(K(0.05, 0.16, 4), 0xeef8ff, 0.71)]);
+    case 6: {   // 影刃：夜行衣、高马尾、红头带红围巾、双匕首
+      const dag = () => [part(capGeo(0.03, 0.14, 8), 0x16161c, 0, 0, 0), part(sphS(0.04, 8, 6), c, 0, -0.1, 0), part(ell(0.2, 0.05, 0.08), c, 0, 0.1, 0),
+        part(capGeo(0.055, 0.36, 10), 0xeef8ff, 0, 0.34, 0, 0, 0, 0, 1, 1, 0.3), part(coneS(0.055, 0.18, 10), 0xeef8ff, 0, 0.62, 0, 0, 0, 0, 1, 1, 0.3)];
+      body.push(...torso(0x2a2a36, 0x16161c, c), part(ringH(0.25, 0.08), c, 0, 1.27, 0),
+        part(capGeo(0.07, 0.5, 10), c, -0.44, 1.14, 0.08, 0, 0, 1.75, 1, 1, 0.45), part(capGeo(0.06, 0.4, 10), 0xe04460, -0.4, 1.08, -0.08, 0, 0, 1.95, 1, 1, 0.45));
+      head.push(...face(c), part(dome(0.352, 0.48), 0x16161c, 0, 0.25, 0, 0, 0, 0.5), part(coneS(0.12, 0.6, 12), 0x16161c, -0.54, 0.3, 0, 0, 0, 1.9),
+        part(coneS(0.1, 0.3, 12), 0x16161c, 0.14, 0.62, 0.1, 0.3, 0, -0.6), part(coneS(0.1, 0.3, 12), 0x16161c, 0.14, 0.62, -0.1, -0.3, 0, -0.6),
+        part(ringH(0.34, 0.032), c, 0, 0.41, 0, 0, 0, 0.25), part(capGeo(0.035, 0.26, 8), c, -0.44, 0.3, 0.06, 0, 0, 1.9), part(capGeo(0.035, 0.22, 8), c, -0.42, 0.26, -0.05, 0, 0, 2.2));
+      aR.push(...arm(0x34344a, 0x2a2a36, c), ...hold(dag(), -0.9)); aL.push(...arm(0x34344a, 0x2a2a36, c), ...hold(dag(), -0.9));
+      lL.push(...leg(0x16161c, 0x16161c, c)); lR.push(...leg(0x16161c, 0x16161c, c));
+      restR = 0.3; restL = 0.3;
+      break;
     }
-    default: {  // 工程师：橙色工装、棕帽护目镜、背包、大扳手
-      const h = hand(1.0);
-      return merge([...body(c, 0x3a4a66, 0x4a3524, 0x4a7ab0, 0xffd866), ...face(0x2a5a8a),
-        part(C(0.345, 0.345, 0.09), 0x4a3524, 0, 0.62, 0), part(box(0.1, 0.34, 0.5), 0x4a7ab0, 0.2, 1.0, 0),
-        part(C(0.3, 0.335, 0.2, 20), 0x6b4a2a, 0, 1.74, 0), part(box(0.3, 0.045, 0.44), 0x6b4a2a, 0.3, 1.66, 0), part(S(0.1), 0x9fe8ff, 0.27, 1.78, 0.13), part(S(0.1), 0x9fe8ff, 0.27, 1.78, -0.13), part(T(0.1, 0.025), 0x2a2f3a, 0.27, 1.78, 0.13, 0, 1.57, 0), part(T(0.1, 0.025), 0x2a2f3a, 0.27, 1.78, -0.13, 0, 1.57, 0),
-        part(S(0.3), 0x7a5530, -0.36, 0.95, 0, 0, 0, 0, 0.7, 1.1, 1), part(C(0.1, 0.1, 0.5, 12), 0xb8c2cc, -0.44, 1.02, 0.14), part(box(0.08, 0.3, 0.08), 0xffd23c, -0.52, 1.1, 0),
-        part(C(0.015, 0.015, 0.6, 6), 0xb8c2cc, -0.36, 1.55, -0.16), part(S(0.06), 0xff4d5e, -0.36, 1.87, -0.16),
-        h.x(box(0.8, 0.09, 0.045), 0xc4ced8, 0.35), h.x(box(0.22, 0.3, 0.05), 0xc4ced8, 0.78), h.x(box(0.1, 0.14, 0.1), 0xff9d4d, 0.1)]);
+    default: {  // 工程师：橙色工装、安全帽护目镜、背包天线、大扳手
+      body.push(...torso(c, 0x3a4a66, 0x4a3524, 0xb8c2cc), part(ell(0.1, 0.34, 0.42), 0x4a7ab0, 0.215, 0.98, 0), part(ringH(0.25, 0.06), 0x4a7ab0, 0, 1.27, 0),
+        part(sphS(0.3, 16, 12), 0x7a5530, -0.36, 0.95, 0, 0, 0, 0, 0.7, 1.1, 1), part(cylS(0.1, 0.1, 0.5, 14), 0xb8c2cc, -0.44, 1.2, 0, 0, 0, Math.PI / 2),
+        part(ringH(0.1, 0.02), gold, -0.44, 1.2, 0.2, Math.PI / 2, 0, 0), part(ringH(0.1, 0.02), gold, -0.44, 1.2, -0.2, Math.PI / 2, 0, 0),
+        part(capGeo(0.015, 0.5, 6), 0xb8c2cc, -0.36, 1.5, -0.16), part(sphS(0.06, 10, 8), 0xff4d5e, -0.36, 1.8, -0.16));
+      head.push(...face(0x2a5a8a), part(dome(0.35, 0.5), 0x7a5530, 0, 0.25, 0, 0, 0, 0.7),
+        part(dome(0.37, 0.5), gold, 0, 0.37, 0, 0, 0, 0.12), part(cylS(0.37, 0.37, 0.05, 24), gold, 0, 0.375, 0, 0, 0, 0.12), part(ell(0.36, 0.06, 0.5), 0xffc21c, 0.2, 0.365, 0, 0, 0, 0.12),
+        part(torS(0.1, 0.025), 0x2a2f3a, 0.31, 0.5, 0.13, 0, Math.PI / 2, 0), part(torS(0.1, 0.025), 0x2a2f3a, 0.31, 0.5, -0.13, 0, Math.PI / 2, 0),
+        part(sphS(0.09, 12, 10), 0x9fe8ff, 0.295, 0.5, 0.13, 0, 0, 0, 0.5, 1, 1), part(sphS(0.09, 12, 10), 0x9fe8ff, 0.295, 0.5, -0.13, 0, 0, 0, 0.5, 1, 1), part(ringH(0.365, 0.03), 0x2a2f3a, 0, 0.5, 0, 0, 0, 0.12));
+      aR.push(...arm(c, 0xffd866, 0x4a7ab0), ...hold([
+        part(capGeo(0.045, 0.7, 10), 0xc4ced8, 0, 0.35, 0), part(torS(0.16, 0.05, Math.PI * 1.4), 0xc4ced8, 0, 0.82, 0, 0, 0, -Math.PI * 0.2),
+        part(ell(0.16, 0.16, 0.1), 0xc4ced8, 0, -0.06, 0), part(ell(0.1, 0.12, 0.11), 0xff9d4d, 0, 0.1, 0)], -0.6));
+      aL.push(...arm(c, 0xffd866, 0x4a7ab0)); lL.push(...leg(0x3a4a66, 0x4a3524)); lR.push(...leg(0x3a4a66, 0x4a3524));
+      restR = 0.3;
     }
   }
+  T.add(mesh(body)); H.add(mesh(head)); AL.add(mesh(aL)); AR.add(mesh(aR)); LL.add(mesh(lL)); LR.add(mesh(lR));
+  return { root, parts: { torso: T, head: H, armL: AL, armR: AR, legL: LL, legR: LR }, restL, restR, headY: 1.3, ph: i * 1.3 };
 }
+/* 伤害数字按元素着色（写在表现层，不依赖样式表）：0 物理白 / 1 火橙 / 2 冰青 / 3 雷黄 / 4 毒绿 / 5 召唤紫；每项 = [字色, 外发光] */
+const NUM_CSS = [null, ['#ff8a2a', 'rgba(255,90,0,.8)'], ['#6fe8ff', 'rgba(0,170,255,.8)'], ['#ffe93c', 'rgba(255,190,0,.8)'], ['#7dff6a', 'rgba(30,210,40,.8)'], ['#cfa8ff', 'rgba(150,80,255,.8)']];
+/* 跑动 / 待机动画：四肢绕各自枢轴摆动（run 0 = 待机呼吸，1 = 全速奔跑） */
+function charAnim(rig, t, run, dt) {
+  const p = rig.parts, idle = 1 - run, d = dt || 0;
+  rig.ph += d * (4 + run * 9);
+  const sn = Math.sin(rig.ph), cs = Math.cos(rig.ph), sw = sn * run, br = Math.sin(t * 2.2), br2 = Math.sin(t * 1.1 + 1);
+  // 腿：前后大幅摆动，迈步相位再抬一点（像屈膝抬腿）；双臂与同侧腿反相（对侧手脚同相）
+  p.legL.rotation.z = sw * 1.0 + Math.max(0, cs) * 0.28 * run; p.legR.rotation.z = -sw * 1.0 + Math.max(0, -cs) * 0.28 * run;
+  p.armL.rotation.z = rig.restL - sw * 0.75 + br * 0.035 * idle; p.armR.rotation.z = rig.restR + sw * 0.6 - br * 0.035 * idle;
+  p.armL.rotation.x = 0.14 * run; p.armR.rotation.x = -0.14 * run;   // 摆臂时略向外张，不贴身
+  // 身体：每迈一步颠一次 + 前倾 + 随步伐左右扭转
+  p.torso.position.y = Math.abs(cs) * 0.085 * run + br * 0.02 * idle;
+  p.torso.rotation.z = -0.17 * run - br * 0.012 * idle;
+  p.torso.rotation.y = sn * 0.17 * run + br2 * 0.06 * idle;
+  p.torso.scale.set(1 - br * 0.015 * idle, 1 + br * 0.032 * idle, 1 - br * 0.015 * idle);   // 待机呼吸：吸气时身体拉长变瘦，呼气回落
+  p.head.rotation.z = Math.sin(t * 1.6) * 0.04 * idle + 0.1 * run;   // 头抵消身体前倾，视线保持水平
+  p.head.rotation.y = -sn * 0.1 * run;
+  p.head.position.y = rig.headY + br * 0.012 * idle;
+}
+function disposeRig(rig) { rig.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); }
 
 function radialTex(stops) {
   const c = document.createElement('canvas'); c.width = c.height = 64;
@@ -328,7 +433,7 @@ function put(m, i, x, y, z, ry, sx, sy, sz, rx) {
   _o.position.set(x, y, z); _o.rotation.set(rx || 0, ry || 0, 0); _o.scale.set(sx, sy == null ? sx : sy, sz == null ? sx : sz); _o.updateMatrix();
   m.setMatrixAt(i, _o.matrix);
 }
-function rgb(m, i, r, g, b) { m.setColorAt(i, _c.setRGB(r, g, b)); }
+function rgb(m, i, r, g, b) { const f=(v)=>Number.isFinite(v)?Math.min(2.5,Math.max(0,v)):0; m.setColorAt(i, _c.setRGB(f(r), f(g), f(b))); }
 function putE(m, i, x, y, z, yaw, lean, sway, sx, sy, sz) {   // 敌人专用：偏航 + 前俯后仰（绕自身 Z）+ 左右摇摆（绕自身 X），支点在脚底
   _o.position.set(x, y, z); _e.set(sway, yaw, lean, 'YXZ'); _o.quaternion.setFromEuler(_e); _o.scale.set(sx, sy, sz); _o.updateMatrix();
   m.setMatrixAt(i, _o.matrix);
@@ -386,8 +491,8 @@ export class View {
   update(dt) {
     this.lag += dt;
     const F = this.frame;
-    if (F) this.time = F.ms / 1000 + (this.remote ? Math.min(this.lag, 0.2) : 0);
-    const k = Math.min(1, dt * 14);
+    if (F) this.time = F.ms / 1000 + (this.remote ? 0 : Math.min(this.lag, 0.2));   // 客户端的帧时间已经是插值时间
+    const k = this.remote ? 1 : Math.min(1, dt * 14);   // 客户端的目标点已经是插值结果，直接采用，不再叠加一层滞后
     for (const E of this.enemies.values()) {
       const ox = E.x, oz = E.z;
       E.x += (E.tx - E.x) * k; E.z += (E.tz - E.z) * k; E.age += dt;
@@ -418,7 +523,7 @@ export class Renderer {
     this.camera = new THREE.PerspectiveCamera(50, 1, 1, 600);
     this.pitch = 45 * Math.PI / 180; this.d = 30; this.hw = 13; this.hd = 15;   // 俯角约 45°，只平移跟随、不旋转
     const qi = readQuality(), tier = QUALITY[qi.name];
-    this.q = { tier: tier.name, dpr: tier.dpr, particles: tier.particles, shadows: tier.shadows };
+    this.q = { tier: tier.name, dpr: tier.dpr, particles: tier.particles, shadows: tier.shadows }; SEG = SEG_OF[tier.name];
     this.qualityForced = qi.forced; this.autoScale = 1; this.perf = { t: 0, n: 0, low: 0, high: 0 };
     this.shk = 0; this.shakeOn = true; this.cx = 0; this.cz = 0; this.t = 0; this.onEvent = null;
     this.pv = []; this.plist = [];
@@ -690,6 +795,13 @@ export class Renderer {
     this.shadow = inst(new THREE.CircleGeometry(1, 14).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x3b4f7a, transparent: true, opacity: 0.3, depthWrite: false }), MAXE + 8, this.scene, false);   // 柔和蓝灰假阴影
   }
 
+  rebuildModels() {   // 画质档位切换后按新细分重建敌人 / 角色几何
+    for (let i = 0; i < this.em.length; i++) { this.em[i].geometry.dispose(); this.em[i].geometry = enemyGeo(i); }
+    this.elite.geometry.dispose(); this.elite.geometry = eliteGeo();
+    for (const o of this.players.values()) o.char = -1;   // 下一帧按新细分重建角色骨架
+    if (this.show) { const ch = this.showcase; this.showcase = -1; this.setShowcase(ch); }
+  }
+
   buildFx() {
     const add = new THREE.MeshBasicMaterial({ color: 0xffffff, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false });
     const lam = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -735,6 +847,7 @@ export class Renderer {
     const tier = QUALITY[typeof q === 'string' ? q : q && q.tier] || QUALITY_ALIAS[typeof q === 'string' ? q : q && q.tier];
     if (tier) {   // 流畅 / 均衡 / 精美
       this.q.tier = tier.name; this.q.dpr = tier.dpr; this.q.particles = tier.particles; this.q.shadows = tier.shadows;
+      if (SEG !== SEG_OF[tier.name]) { SEG = SEG_OF[tier.name]; this.rebuildModels(); }   // 换档 → 按新细分重建模型
       this.autoScale = 1; this.qualityForced = false;
       try { window.localStorage.setItem(QUALITY_KEY, tier.name); } catch (e) { /* ignore */ }
     } else if (q && typeof q === 'object') {
@@ -776,16 +889,46 @@ export class Renderer {
     const far = (this.d * Math.sin(this.pitch)) / Math.tan(this.pitch - 25 * Math.PI / 180) - this.d * Math.cos(this.pitch);   // 屏幕顶端对应的地面距离
     this.setShadowFrustum(clamp(Math.max(this.hw, far) + 3, 24, 56));   // 阴影范围只覆盖镜头里玩家周围的一圈
   }
-  shake(a) { if (this.shakeOn) this.shk = Math.min(1.6, this.shk + a); }
+  /* SHAKE-CORE-BEGIN  纯逻辑（不依赖 three）：test/shake-test.mjs 会原样提取两个标记之间的文本，在 node 里求值 */
+  static makeShakeCore() {
+    const SHAKE_CAP = 0.42;            // 震动幅度硬上限：再密集的触发也压在这一档
+    const SHAKE_DECAY = 3.4;           // 每秒线性衰减（约 0.12 秒内必回到 0）
+    const SHAKE_INTENSITY = { off: 0, weak: 0.55, strong: 1 };   // 设置里的 关 / 弱（默认）/ 强
+    const SHAKE_PRESETS = { heavy: 0.42, boss: 0.36, bossdie: 0.42, ult: 0.26 };   // 允许震动的只有：玩家重击 / Boss 技能 / Boss 倒下 / 大招
+    class ShakeCore {
+      constructor() { this.amp = 0; this.gain = SHAKE_INTENSITY.weak; }
+      setMode(m) { this.gain = SHAKE_INTENSITY[m] != null ? SHAKE_INTENSITY[m] : SHAKE_INTENSITY.weak; return this.gain; }
+      trigger(kind, k) {   // 同帧多次触发取最大值，不累加；未登记的事件（闪电链 / 小爆炸 / 小怪死亡…）与旧式数值调用一律不震
+        const a = Math.min(SHAKE_CAP, (SHAKE_PRESETS[kind] || 0) * (k == null ? 1 : k));
+        if (a > this.amp) this.amp = a;
+        return this.amp * this.gain;
+      }
+      step(dt) { if (this.amp > 0) this.amp = Math.max(0, this.amp - SHAKE_DECAY * Math.max(0, dt)); return this.amp * this.gain; }
+    }
+    return { SHAKE_CAP, SHAKE_DECAY, SHAKE_INTENSITY, SHAKE_PRESETS, ShakeCore };
+  }
+  /* SHAKE-CORE-END */
+  core() { return this.shakeCore || (this.shakeCore = new (this.constructor.makeShakeCore().ShakeCore)()); }
+  shake(kind, k) { this.core().trigger(kind, k); }
+  setShake(mode) { const c = this.core(); c.setMode(mode); c.amp = 0; this.shk = 0; }
+  stepShake(dt) { this.shk = this.core().step(dt); return this.shk; }
   reset() { for (const o of this.players.values()) { this.scene.remove(o.group); o.label.remove(); } this.players.clear(); this.segs.length = 0; this.rings.length = 0; this.flashes.length = 0; for (const p of this.pts) p.life = 0; }
 
   /* ------------------------------------------------------------ 小工具 */
   project(x, y, z) { _v.set(x, y, z).project(this.camera); return [(_v.x * 0.5 + 0.5) * this.w, (-_v.y * 0.5 + 0.5) * this.h, _v.z]; }
-  num(x, y, z, text, cls) {
+  /* 范围技能的地面边界：亮环正好压在半径 r 上 + 沿边缘转动的刻度（刻度数随画质档位） */
+  edge(x, z, r, cr, cg, cb, ph, n) {
+    this.addDisc('ring', x, z, r * 1.19, cr, cg, cb, 0.09);   // 环贴图的亮带在 0.8~0.9 处 → 乘 1.19 后亮环落在半径 r 上
+    if (n == null) n = this.pcap >= 900 ? 12 : this.pcap >= 600 ? 9 : 6;
+    for (let i = 0; i < n; i++) { const a = ph + (i * TAU) / n, cs = Math.cos(a) * r, sn = Math.sin(a) * r; this.addSeg(x + cs * 0.9, 0.08, z + sn * 0.9, x + cs * 1.05, 0.08, z + sn * 1.05, 0.09, cr * 0.8, cg * 0.8, cb * 0.8); }
+  }
+  num(x, y, z, text, cls, elem) {
     const p = this.project(x, y, z);
     if (p[2] > 1 || p[0] < -40 || p[0] > this.w + 40 || p[1] < -40 || p[1] > this.h + 40) return;
-    const el = this.nums[this.ni = (this.ni + 1) % this.nums.length];
+    const el = this.nums[this.ni = (this.ni + 1) % this.nums.length], ec = NUM_CSS[elem | 0];
     el.textContent = text; el.className = 'dn ' + cls;
+    if (ec) { el.style.color = ec[0]; el.style.textShadow = '0 1px 2px rgba(8,10,20,.95), 0 0 7px ' + ec[1]; }   // 元素伤害：字色 + 同色外发光（暴击只放大字号，颜色仍按元素）
+    else { el.style.color = ''; el.style.textShadow = ''; }   // 物理：白色
     const b = 'translate(' + (p[0] + (Math.random() - 0.5) * 22).toFixed(0) + 'px,' + p[1].toFixed(0) + 'px) ';
     if (el.animate) el.animate([{ opacity: 1, transform: b + 'translate(-50%,-50%) scale(1.35)' }, { opacity: 1, transform: b + 'translate(-50%,-90%) scale(1)', offset: 0.25 }, { opacity: 0, transform: b + 'translate(-50%,-190%) scale(0.9)' }], { duration: 700, easing: 'ease-out' });
   }
@@ -817,7 +960,8 @@ export class Renderer {
     const k = f[0], ev = this.onEvent;
     if (k === 0) {
       const fl = f[4], crit = fl & 1, c = ELEM_RGB[(fl >> 1) & 7] || ELEM_RGB[0];
-      this.num(f[1], 2.0, f[2], f[3] + (crit ? '!' : ''), crit ? 'crit' : fl >> 1 ? 'e' + ((fl >> 1) & 7) : '');
+      const el = (fl >> 1) & 7;
+      this.num(f[1], 2.0, f[2], f[3] + (crit ? '!' : ''), (crit ? 'crit' : '') + (el ? ' e' + el : ''), el);   // 按元素着色
       if (crit) { this.burst(f[1], 1, f[2], 4, c, 5, 0.16, 0.3, 4); if (ev) ev('hit'); }
     } else if (k === 1) {
       for (let i = 2; i + 1 < f.length; i += 2) {
@@ -828,32 +972,33 @@ export class Renderer {
         for (let j = 1; j <= n; j++) {
           const t = j / n, jt = j === n ? 0 : (Math.random() - 0.5) * 1.3, jy = j === n ? 0 : (Math.random() - 0.5) * 1.2;   // 折线在高度上也有起伏：真 3D 闪电
           const x = x0 + (x1 - x0) * t + ox * jt, z = z0 + (z1 - z0) * t + oz * jt, y = y0 + (1.1 - y0) * t + jy;
-          this.seg3(px, py, pz, x, y, z, 0.16, [0.75, 0.9, 1.6], 0.16 + Math.random() * 0.08);   // 亮芯
-          this.seg3(px, py, pz, x, y, z, 0.55, [0.12, 0.2, 0.5], 0.14);   // 外晕
-          if (j === n || (j & 1) === 0) this.addDisc('disc', x, z, 0.8, 0.28, 0.48, 0.95, y);   // 节点光晕
+          this.seg3(px, py, pz, x, y, z, 0.2, [1.7, 1.5, 0.55], 0.16 + Math.random() * 0.08);   // 亮芯（雷电 = 黄色折线，与冰 / 火的直线 / 火墙区分）
+          this.seg3(px, py, pz, x, y, z, 0.6, [0.6, 0.42, 0.05], 0.14);   // 外晕
+          if (j === n || (j & 1) === 0) this.addDisc('disc', x, z, 0.9, 0.6, 0.5, 0.12, y);   // 节点光晕
           px = x; py = y; pz = z;
         }
-        if (i > 2) { this.rings.push({ x: x1, z: z1, r0: 0.3, r1: 1.6, life: 0.18, max: 0.18, c: [0.6, 0.8, 1.4] }); this.burst(x1, 1, z1, 3, ELEM_RGB[3], 6, 0.14, 0.25, 5); }
+        if (i > 2) { this.rings.push({ x: x1, z: z1, r0: 0.3, r1: 1.6, life: 0.18, max: 0.18, c: [1.4, 1.1, 0.3] }); this.burst(x1, 1, z1, 3, ELEM_RGB[3], 6, 0.14, 0.25, 5); }
       }
-      this.shake(0.08);
-      if (ev) ev('zap');
+      if (ev) ev('zap');   // 闪电链：不震
     } else if (k === 2) {
       const c = ELEM_RGB[f[4]] || ELEM_RGB[1], r = f[3];
       this.flashes.push({ x: f[1], z: f[2], r: r * 1.25, life: 0.28, max: 0.28, c });
       this.rings.push({ x: f[1], z: f[2], r0: r * 0.3, r1: r * 1.15, life: 0.32, max: 0.32, c });
       this.burst(f[1], 0.8, f[2], Math.round(clamp(r * 5, 6, 22)), c, 3 + r * 2.2, 0.2, 0.5, 7);
-      this.shake(Math.min(0.5, 0.08 + r * 0.05));
+      /* 爆炸里只有 Boss 技能（元素 4）与召唤系大招（元素 5）会震；玩家自己的火 / 冰小爆炸不震 */
+      if (f[4] === 4) this.shake('boss', clamp(r / 5, 0.7, 1)); else if (f[4] === 5) this.shake('ult', clamp(r / 5, 0.7, 1));
       if (ev) ev('boom');
     } else if (k === 3) {
       const c = DEATH_RGB[f[3]] || DEATH_RGB[0], big = f[4];
       this.burst(f[1], 0.8 * big, f[2], big > 1 ? 22 : 7, c, 4.5 * big, 0.2 * big, 0.5, 6);
-      if (big > 1) { this.rings.push({ x: f[1], z: f[2], r0: 0.5, r1: 3.5, life: 0.4, max: 0.4, c: [1, 0.8, 0.3] }); this.shake(0.25); }
+      if (big > 1) this.rings.push({ x: f[1], z: f[2], r0: 0.5, r1: 3.5, life: 0.4, max: 0.4, c: [1, 0.8, 0.3] });   // 小怪 / 精英死亡：只有光环，不震
       if (ev) ev('kill');
     } else if (k === 4) {
       const o = this.players.get(f[1]); if (o) o.flashT = 0.18;
       this.num(f[2], 2.3, f[3], '-' + f[4], 'hurt');
       this.burst(f[2], 1, f[3], 6, [1, 0.2, 0.25], 4, 0.15, 0.4, 5);
-      if (f[1] === view.localId) { this.shake(0.35); if (ev) ev('hurt'); }
+      /* 玩家受击：只有「重击」（单次掉血 ≥ 最大生命的 12%）才震，被小怪蹭一下不震 */
+      if (f[1] === view.localId) { const vp = view.players.get(f[1]); if (f[4] >= (vp && vp.maxHp || 100) * 0.12) this.shake('heavy'); if (ev) ev('hurt'); }
     } else if (k === 5) { this.burst(f[1], 1, f[2], 5, [1, 0.9, 0.5], 4, 0.12, 0.25, 4); if (ev) ev('block'); }
     else if (k === 6) {
       this.rings.push({ x: f[2], z: f[3], r0: 0.5, r1: 5, life: 0.6, max: 0.6, c: [1, 0.85, 0.35] });
@@ -885,7 +1030,7 @@ export class Renderer {
       this.rings.push({ x: f[2], z: f[3], r0: 0.4, r1: 4, life: 0.7, max: 0.7, c: [1, 1, 1] });
       this.seg3(f[2], 0, f[3], f[2], 18, f[3], 0.9, [0.8, 0.9, 1.2], 0.7);
       if (ev) ev('level');
-    } else if (k === 16) { this.num(f[1], 2.5, f[2], ['格挡', '闪避', '护盾', '破盾', '倒地'][f[3]] || '', 'txt'); }
+    } else if (k === 16) { this.num(f[1], 2.5, f[2], ['格挡', '闪避', '护盾', '破盾', '倒地', '阵亡'][f[3]] || '', 'txt'); }
   }
 
   /* ------------------------------------------------------------ 每帧更新 */
@@ -896,30 +1041,44 @@ export class Renderer {
       let o = this.players.get(P.id);
       const ci = P.char | 0;
       if (!o) {
-        const group = new THREE.Group(), mat = new THREE.MeshLambertMaterial({ vertexColors: true }), body = new THREE.Mesh(charGeo(ci), mat);
-        body.castShadow = true; group.add(body);
+        const group = new THREE.Group(), mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+        const rig = charRig(ci, mat); group.add(rig.root);
         const bubble = new THREE.Mesh(sph(1.25), new THREE.MeshBasicMaterial({ color: 0x7fd8ff, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
         bubble.position.y = 1.0; group.add(bubble);
         const label = document.createElement('div'); label.className = 'nm'; this.layer.appendChild(label);
-        o = { group, body, mat, bubble, label, char: P.char, ang: P.ang || 0, flashT: 0, seen: true, txt: '' }; this.players.set(P.id, o); this.scene.add(group);
+        o = { group, rig, mat, bubble, label, char: ci, ang: P.ang || 0, flashT: 0, seen: true, txt: '', run: 0 }; this.players.set(P.id, o); this.scene.add(group);
       }
       o.seen = true; pv.push(P);
-      if (o.char !== ci) { o.char = ci; o.body.geometry = charGeo(ci); }
+      if (o.char !== ci) { o.char = ci; o.group.remove(o.rig.root); disposeRig(o.rig); o.rig = charRig(ci, o.mat); o.group.add(o.rig.root); }
       const down = !(P.flags & 1), ch = !!(P.flags & 2);
-      let da = P.ang - o.ang; da = Math.atan2(Math.sin(da), Math.cos(da)); o.ang += da * Math.min(1, dt * 16);
-      o.group.position.set(P.x, down ? 0.4 : 0, P.z); o.group.rotation.set(0, -o.ang, down ? 1.45 : 0); o.group.scale.setScalar(1.12);
+      // 实测位移 → 移速 + 移动方向；跑动时朝移动方向平滑转身，停下后转回模拟朝向
+      const mv = o.px != null && P.x === P.x && dt > 0, vx = mv ? (P.x - o.px) / dt : 0, vz = mv ? (P.z - o.pz) / dt : 0, sp = Math.hypot(vx, vz); o.px = P.x; o.pz = P.z;
+      o.run += (clamp(sp / 5, 0, 1) - o.run) * Math.min(1, (dt || 0) * 10);
+      const moving = sp > 1.2 && !down, tgt = moving ? Math.atan2(vz, vx) : (P.ang || 0);
+      let da = tgt - o.ang; da = Math.atan2(Math.sin(da), Math.cos(da)); o.ang += da * Math.min(1, dt * (moving ? 12 : 8));
+      o.group.position.set(P.x, down ? 0.4 : 0, P.z); o.group.rotation.set(0, -o.ang, down ? 1.45 : 0); o.group.scale.setScalar(1.38);
+      charAnim(o.rig, this.t + P.id * 0.9, o.run, dt);
+      // 脚下扬尘：每迈一步在身后脚侧喷一小团（走粒子池，发射频率随画质档位粒子上限浮动）
+      if (moving && o.run > 0.45) {
+        o.dust = (o.dust || 0) + dt * (8 + this.pcap * 0.012) * o.run;
+        if (o.dust >= 1) {
+          o.dust = 0; const side = Math.sin(o.rig.ph) > 0 ? 0.17 : -0.17, ux = vx / sp, uz = vz / sp;
+          this.burst(P.x - ux * 0.24 - uz * side, 0.1, P.z - uz * 0.24 + ux * side, 2, [0.5, 0.44, 0.34], 1.1, 0.2, 0.5, 1.3);
+        }
+      }
       o.group.visible = !(P.flags & 16) || ((this.t * 16) & 1) || down;
       o.bubble.visible = (P.flags & 8) !== 0; if (o.bubble.visible) o.bubble.scale.setScalar(1 + Math.sin(this.t * 5) * 0.05);
-      if (o.flashT > 0) { o.flashT -= dt; o.mat.emissive.setRGB(0.9, 0.1, 0.1); } else if (down) o.mat.emissive.setRGB(0.05, 0.05, 0.08); else o.mat.emissive.setRGB(ch ? 0.12 : 0, ch ? 0.12 : 0, ch ? 0.2 : 0);
+      if (o.flashT > 0) { o.flashT -= dt; o.mat.emissive.setRGB(0.9, 0.1, 0.1); } else if (down) o.mat.emissive.setRGB(0.05, 0.05, 0.08); else o.mat.emissive.setRGB(ch ? 0.24 : 0.1, ch ? 0.24 : 0.1, ch ? 0.34 : 0.14);
       _c.set(CHARS[ci].color);
       const me = P.id === view.localId, k = down ? 0.25 : me ? 1.1 : 0.7;
       this.addDisc('ring', P.x, P.z, me ? 1.05 : 0.9, _c.r * k, _c.g * k, _c.b * k, 0.07);
       if (down) this.addDisc('disc', P.x, P.z, 2.2, 0.25, 0.02, 0.03, 0.05);
-      const txt = (P.name || '') + (P.char != null ? ' · ' + CHARS[P.char].name : '') + (down ? ' · 倒地' : ch ? ' · 选卡中' : '');
+      // 头顶名牌：倒地 → 「✚ 倒地 N 秒」（可救，N 为流血倒计时）；引导复活 → 「救援中 N%」（位 5/6 与高位来自 sim.js 的 pflags）
+      const txt = (P.name || '') + (P.char != null ? ' · ' + CHARS[P.char].name : '') + (down ? (P.flags & 32 ? ' · ✚ 倒地 ' + ((P.flags >> 16) & 63) + ' 秒' : ' · 阵亡') : (P.flags & 64) ? ' · 救援中 ' + ((P.flags >> 8) & 127) + '%' : ch ? ' · 选卡中' : '');
       if (txt !== o.txt) { o.txt = txt; o.label.textContent = txt; o.label.className = 'nm' + (me ? ' me' : '') + (down ? ' dn' : ''); }
       const s = this.project(P.x, 2.75, P.z); o.label.style.transform = 'translate(' + s[0].toFixed(1) + 'px,' + s[1].toFixed(1) + 'px) translate(-50%,-100%)';
     }
-    for (const [id, o] of this.players) if (!o.seen) { this.scene.remove(o.group); o.label.remove(); this.players.delete(id); }
+    for (const [id, o] of this.players) if (!o.seen) { this.scene.remove(o.group); disposeRig(o.rig); o.label.remove(); this.players.delete(id); }
   }
 
   updateEnemies(view) {
@@ -938,8 +1097,9 @@ export class Renderer {
       const ph = e.walk + e.id * 1.7, still = frz || stun;   // 冰冻 / 眩晕时定格
       const sn = Math.sin(ph), cs = Math.cos(ph);
       // 行走：颠簸 + 左右摇摆 + 挤压拉伸；悬浮型：上下浮动 + 翅膀抖动
-      let y = still ? (an[4] || 0) : an[4] + (an[5] ? Math.sin(t * an[6] + e.id) * an[5] : 0) + Math.abs(sn) * an[1];
-      let sq = still ? 1 : 1 + sn * an[3], sway = still ? 0 : cs * an[2], lean = 0;
+      const mvk = still ? 0 : 0.4 + 0.6 * Math.min(1, (e.mv || 0) / 2.5);   // 颠簸 / 摇摆幅度随实际移速缩放：站定时只剩轻微晃动
+      let y = still ? (an[4] || 0) : an[4] + (an[5] ? Math.sin(t * an[6] + e.id) * an[5] : 0) + Math.abs(sn) * an[1] * mvk * 1.25;
+      let sq = still ? 1 : 1 + sn * an[3] * mvk * 1.3, sway = still ? 0 : cs * an[2] * mvk * 1.4, lean = still ? 0 : -Math.min(0.16, (e.mv || 0) * 0.04);   // 负值 = 移动时前倾
       if (!still && an[5]) sq = 1 + Math.sin(t * 22 + e.id) * an[3];
       if (stun && !frz) { sway = Math.sin(t * 30 + e.id) * 0.12; y = (an[4] || 0) + 0.02; }   // 眩晕：原地打晃
       // 受击：后仰 + 轻微弹跳，随后回正
@@ -981,7 +1141,7 @@ export class Renderer {
       rgb(m, i, f, f * (0.8 + 0.2 * u), f * (0.8 + 0.2 * u));
       const rad = ENEMIES[ty].r * s;
       if (ns < MAXE + 8) put(this.shadow, ns++, k.x, 0.03, k.z, 0, rad * 1.2, 1, rad * 1.2);
-      if (k.boss && !k.done && u > 0.25) { k.done = 1; this.burst(k.x, 1.6, k.z, 26, DEATH_RGB[ty] || DEATH_RGB[0], 7, 0.34, 0.9, 9); this.rings.push({ x: k.x, z: k.z, r0: 0.6, r1: 5, life: 0.5, max: 0.5, c: [1, 0.85, 0.4] }); this.shake(0.3); }
+      if (k.boss && !k.done && u > 0.25) { k.done = 1; this.burst(k.x, 1.6, k.z, 26, DEATH_RGB[ty] || DEATH_RGB[0], 7, 0.34, 0.9, 9); this.rings.push({ x: k.x, z: k.z, r0: 0.6, r1: 5, life: 0.5, max: 0.5, c: [1, 0.85, 0.4] }); this.shake('bossdie'); }
     }
     for (let i = 0; i < this.em.length; i++) done(this.em[i], ec[i]);
     done(this.elite, ne);
@@ -1038,18 +1198,18 @@ export class Renderer {
     for (let i = 0; i < F.nZ; i++) {
       const a = i * 5, k = F.Z[a], x = F.Z[a + 1], z = F.Z[a + 2], r = F.Z[a + 3], f = F.Z[a + 4];
       if (k === 1) {
-        this.addDisc('ring', x, z, r * 1.12, 1.6 * f, 0.6 * f, 0.15 * f, 0.08); this.addDisc('disc', x, z, r, 0.45 * f, 0.16 * f, 0.04 * f, 0.07);
-        if (nw < 48) { const hw = 0.75 + f * 0.95 + Math.sin(t * 14 + i) * 0.12; put(this.wall, nw, x, 0.05, z, t * 1.5 + i, r, hw, r); rgb(this.wall, nw, 1.5 * f, 0.55 * f, 0.12 * f); nw++; }   // 立起的火墙
+        this.edge(x, z, r, 2.0 * f, 0.8 * f, 0.16 * f, t * 1.3 + i); this.addDisc('disc', x, z, r, 0.5 * f, 0.17 * f, 0.04 * f, 0.07);   // 边界火环（压在半径 r 上）+ 地面焦光
+        if (nw < 48) { const hw = 0.95 + f * 1.25 + Math.sin(t * 14 + i) * 0.14; put(this.wall, nw, x, 0.05, z, t * 1.5 + i, r, hw, r); rgb(this.wall, nw, 1.8 * f, 0.62 * f, 0.12 * f); nw++; }   // 立起的火墙
         if (Math.random() < 0.5) { const an = Math.random() * TAU; this.burst(x + Math.cos(an) * r, 0.3, z + Math.sin(an) * r, 1, [1, 0.6, 0.15], 0.5, 0.14, 0.4, 5); }   // 沿火墙上升的火星
       }
       else if (k === 2) {
-        const p = 0.75 + Math.sin(t * 4 + i) * 0.12, a2 = Math.min(1, f * 4); this.addDisc('disc', x, z, r * p * 1.15, 0.12 * a2, 0.5 * a2, 0.1 * a2, 0.06); this.addDisc('ring', x, z, r, 0.2 * a2, 0.75 * a2, 0.15 * a2, 0.07);
+        const p = 0.75 + Math.sin(t * 4 + i) * 0.12, a2 = Math.min(1, f * 4); this.addDisc('disc', x, z, r * p * 1.15, 0.14 * a2, 0.58 * a2, 0.12 * a2, 0.06); this.edge(x, z, r, 0.5 * a2, 1.9 * a2, 0.45 * a2, -t * 0.5 + i);   // 毒沼边界：绿环逆向慢转（与火环 / 冰域区分）
         for (let q = 0; q < 3 && nf < 96; q++) {   // 体积毒雾：三层缓慢漂移的半透明球叠加
           const an = t * (0.5 + q * 0.22) + i * 2.1 + q * 2.09, rr = r * (0.45 - q * 0.12), bs = r * (0.62 - q * 0.13) * (0.9 + Math.sin(t * 2 + i + q) * 0.1), gk = a2 * (0.1 + q * 0.045);
           put(this.fogb, nf, x + Math.cos(an) * rr, 0.35 + q * 0.35 + Math.sin(t * 1.7 + i + q * 2) * 0.12, z + Math.sin(an) * rr, an, bs, bs * 0.62, bs); rgb(this.fogb, nf, 0.5 * gk, 1.5 * gk, 0.35 * gk); nf++;
         }
       }
-      else { const a2 = Math.min(1, f * 4); this.addDisc('disc', x, z, r, 0.55 * a2, 0.2 * a2, 0.04 * a2, 0.06); }
+      else { const a2 = Math.min(1, f * 4); this.edge(x, z, r, 1.5 * a2, 0.5 * a2, 0.1 * a2, t * 0.8 + i); this.addDisc('disc', x, z, r, 0.55 * a2, 0.2 * a2, 0.04 * a2, 0.06); }   // 余烬地面：橙红边界
     }
     done(this.wall, nw); done(this.fogb, nf);
     let nt = 0, nsp = 0;
@@ -1094,8 +1254,8 @@ export class Renderer {
           }
         } else if (w.id === 'frost') {
           const R = frostRadius(s), p = 0.85 + Math.sin(t * 3) * 0.08;
-          this.addDisc('disc', x, z, R, 0.05 * p, 0.2 * p, 0.36 * p, 0.05);
-          this.addDisc('ring', x, z, R, 0.25, 0.7, 1.0, 0.06);
+          this.addDisc('disc', x, z, R, 0.06 * p, 0.24 * p, 0.42 * p, 0.05);
+          this.edge(x, z, R, 0.35, 1.05, 1.6, t * 0.6);   // 冰霜领域边界：亮青环压在半径 R 上 + 沿边缘转动的刻度
           for (let i = 0; i < 6; i++) { const a = t * 0.6 + (i * TAU) / 6; this.addSeg(x + Math.cos(a) * R * 0.55, 0.07, z + Math.sin(a) * R * 0.55, x + Math.cos(a) * R * 0.95, 0.07, z + Math.sin(a) * R * 0.95, 0.07, 0.2, 0.5, 0.7); }
           for (let i = 0; i < 10 && nk < 96; i++) {   // 冰刺：从地面升起、缓慢生长回缩，随领域缓慢转动并略微外倾
             const a = (i * TAU) / 10 + Math.floor(t * 0.6 / (TAU / 6)) * 0.7 + i * 0.61, rr = R * (0.5 + ((i * 0.37) % 1) * 0.42), cyc = (t * 0.45 + i * 0.37) % 1, g = Math.sin(cyc * Math.PI), hs = (0.45 + ((i * 0.53) % 1) * 0.75) * g * (s.ev ? 1.3 : 1), bs = (0.75 + ((i * 0.29) % 1) * 0.5) * (0.4 + 0.6 * g);
@@ -1111,20 +1271,26 @@ export class Renderer {
   }
 
   updateTransients(dt) {
+    /* 过曝抑制：本帧叠加层越多（圆盘 / 光环 / 线段 / 粒子），每一层越暗；同时按画质档位限制同时存在的叠加层数，保证角色轮廓始终可辨 */
+    const cap = this.fxCap = this.pcap >= 900 ? 40 : this.pcap >= 600 ? 28 : 18, load = this.ndisc + this.nring + (this.ns >> 2) + (this.pn >> 1);
+    this.fxDim = clamp(1 - load / (cap * 2.2), 0.34, 1) * 0.8;
     for (let i = this.segs.length - 1; i >= 0; i--) {
       const s = this.segs[i]; s.life -= dt;
       if (s.life <= 0) { this.segs[i] = this.segs[this.segs.length - 1]; this.segs.pop(); continue; }
-      const f = s.life / s.max; this.addSeg(s.x0, s.y0, s.z0, s.x1, s.y1, s.z1, s.w, s.r * f, s.g * f, s.b * f);
+      if (this.segs.length > cap) continue;   // 超出同时层数上限的线段直接不画
+      const f = (s.life / s.max) * this.fxDim; this.addSeg(s.x0, s.y0, s.z0, s.x1, s.y1, s.z1, s.w, s.r * f, s.g * f, s.b * f);
     }
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const r = this.rings[i]; r.life -= dt;
       if (r.life <= 0) { this.rings[i] = this.rings[this.rings.length - 1]; this.rings.pop(); continue; }
-      const f = r.life / r.max, k = 1 - f; this.addDisc('ring', r.x, r.z, r.r0 + (r.r1 - r.r0) * k, r.c[0] * f, r.c[1] * f, r.c[2] * f, 0.09);
+      if (this.rings.length > cap) continue;   // 同上
+      const f = (r.life / r.max) * this.fxDim, k = 1 - r.life / r.max; this.addDisc('ring', r.x, r.z, r.r0 + (r.r1 - r.r0) * k, r.c[0] * f, r.c[1] * f, r.c[2] * f, 0.09);
     }
     for (let i = this.flashes.length - 1; i >= 0; i--) {
       const r = this.flashes[i]; r.life -= dt;
       if (r.life <= 0) { this.flashes[i] = this.flashes[this.flashes.length - 1]; this.flashes.pop(); continue; }
-      const f = r.life / r.max; this.addDisc('disc', r.x, r.z, r.r * (1.15 - 0.3 * f), r.c[0] * f * 1.2, r.c[1] * f * 1.2, r.c[2] * f * 1.2, 0.1);
+      if (this.flashes.length > cap) continue;   // 同上
+      const f = (r.life / r.max) * this.fxDim * 1.2; this.addDisc('disc', r.x, r.z, r.r * (1.15 - 0.3 * f), r.c[0] * f, r.c[1] * f, r.c[2] * f, 0.1);
     }
     let n = 0;
     for (let i = 0; i < this.pts.length; i++) {
@@ -1132,7 +1298,8 @@ export class Renderer {
       p.life -= dt; if (p.life <= 0) continue;
       p.vy -= p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
       if (p.y < 0.05) { p.y = 0.05; p.vy *= -0.35; p.vx *= 0.6; p.vz *= 0.6; }
-      const f = p.life / p.max, s = p.s * (0.4 + 0.6 * f);
+      if (n >= cap * 4) continue;   // 粒子同时层数上限（按画质档位）
+      const f = (p.life / p.max) * this.fxDim, s = p.s * (0.4 + 0.6 * f);
       put(this.par, n, p.x, p.y, p.z, p.life * 9, s); rgb(this.par, n, p.r * f, p.gr * f, p.b * f); n++;
     }
     done(this.par, n);
@@ -1146,8 +1313,7 @@ export class Renderer {
   }
 
   updateCamera(view, dt) {
-    const cam = this.camera, sh = this.shk;
-    if (this.shk > 0) this.shk = Math.max(0, this.shk - dt * 2.6);
+    const cam = this.camera, sh = this.stepShake(dt);   // 震动在上一帧出图后衰减：硬上限 + 快速线性衰减 + 同帧取最大值
     const sx = (Math.random() - 0.5) * sh, sz = (Math.random() - 0.5) * sh;
     if (this.showcase >= 0) {
       const a = this.t * 0.3 + 0.6, d = 5.4;   // 镜头在出生点火把圈（半径 6.5）以内，不会被挡住
@@ -1175,11 +1341,11 @@ export class Renderer {
   setShowcase(char) {
     if (this.showcase === char) return;
     this.showcase = char;
-    if (this.show) { this.scene.remove(this.show.group); this.show = null; }
+    if (this.show) { this.scene.remove(this.show.group); disposeRig(this.show.rig); this.show = null; }
     if (char < 0) return;
-    const group = new THREE.Group(), body = new THREE.Mesh(charGeo(char), new THREE.MeshLambertMaterial({ vertexColors: true }));
-    body.castShadow = true; group.add(body); group.scale.setScalar(1.12); group.position.set(0, 0, 0);
-    this.scene.add(group); this.show = { group, body };
+    const rig = charRig(char, new THREE.MeshLambertMaterial({ vertexColors: true }));
+    const group = rig.root; group.scale.setScalar(1.12); group.position.set(0, 0, 0);
+    this.scene.add(group); this.show = { group, rig };
   }
 
   render(view, dt) {
@@ -1191,7 +1357,7 @@ export class Renderer {
     for (let i = 0; i < view.fx.length; i++) this.fx(view.fx[i], view);
     view.fx.length = 0;
     this.updateCamera(view, dt);
-    if (this.show) { this.show.body.rotation.y = Math.sin(this.t * 0.7) * 0.5 + 0.4; this.show.body.position.y = Math.abs(Math.sin(this.t * 2.2)) * 0.04; }
+    if (this.show) { this.show.group.rotation.y = Math.sin(this.t * 0.7) * 0.5 + 0.4; charAnim(this.show.rig, this.t, 0, dt); }
     this.updatePlayers(view, dt);
     this.updateEnemies(view);
     if (F) { this.updateWorld(F, view); this.updateWeapons(view); }
