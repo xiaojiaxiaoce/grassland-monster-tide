@@ -3,8 +3,9 @@
 // 坐标系：地面平面 (x, z)，单位≈米。移动、碰撞、技能范围全部在平面上计算。
 import {
   ARENA, TAU, WEAPONS, EVOS, CARD, CARDS, CHARS, ENEMIES, RARITY, DECOR,
-  E_GRUNT, E_RUNNER, E_MINI, REVIVE, diffOf, mulberry32, computeStats, weaponStats, xpNeed, cardOf, cardArg,
+  E_GRUNT, E_RUNNER, E_MINI, REVIVE, diffOf, mulberry32, computeStats, weaponStats, xpNeed, cardOf, cardArg, enemyScale, ELITE_AFFIXES, BUILD, cardBuild, EVO_LEVELS, EVO_TIER_NAMES, evolutionOf, evoNorm, reactionOf,
 } from './data.js';
+import * as DATA from './data.js';   // 命名空间导入：data.js 扩展出的新表（PICKUPS / DROP_TABLE / REACTIONS）有则用之，缺则回退本地表
 
 export const MAX_ENEMIES = 340, MAX_GEMS = 260, MAX_BULLETS = 220, MAX_SHOTS = 160, MAX_ZONES = 48, MAX_SUMMONS = 24;
 const CS = 2.5;                       // 空间网格边长
@@ -14,10 +15,43 @@ const NOP = { kb: 0 };
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const r1 = (v) => Math.round(v * 10) / 10;
 
+/* 随机道具 / 掉落表 / 元素反应：优先用 data.js 的 PICKUPS / DROP_TABLE / REACTIONS；
+   data.js 尚未扩展（或被并行任务改版）时回退到下面的本地表，字段含义保持一致 */
+const FB_PICKUPS = [
+  { id: 'heal', code: -1, weight: 3, scope: 'picker', dur: 0 },
+  { id: 'magnet', code: -10, weight: 2, scope: 'world', dur: 0 },
+  { id: 'bomb', code: -11, weight: 2, scope: 'world', dur: 0 },
+  { id: 'xp2', code: -12, weight: 2, scope: 'team', dur: 30 },
+  { id: 'star', code: -13, weight: 1.5, scope: 'picker', dur: 8 },
+  { id: 'speed', code: -14, weight: 2, scope: 'picker', dur: 12 },
+  { id: 'chest', code: -2, weight: 1, scope: 'picker', dur: 0 },
+];
+const FB_DROP = { killChance: 0.015, eliteChance: 0.6, bossChance: 1, sceneEvery: [40, 60], sceneCap: 2, life: 50, chestCap: 2, chestRandom: 0, eliteChest: 0.3 };
+export const PICKUPS = (Array.isArray(DATA.PICKUPS) && DATA.PICKUPS.length === 7 && DATA.PICKUPS.every((p) => p.code != null) ? DATA.PICKUPS : FB_PICKUPS);
+export const DROP_TABLE = (DATA.DROP_TABLE && Array.isArray(DATA.DROP_TABLE.sceneEvery) ? DATA.DROP_TABLE : FB_DROP);
+export const REACTIONS = DATA.REACTIONS || [];   // 队友配合元素反应表（data.js 定义，45 组全覆盖）
+/* 局内上瘾钩子（无付费、无赌博）：连杀 / 随机事件 / Boss 大奖励 / 稀有保底 / 新手爽点 / 每日词缀 / 成就统计 */
+export const STREAK_WINDOW = 3;                                            // 连杀窗口（秒）
+export const STREAK_MILESTONES = [25, 50, 100, 200, 400];                 // 连杀里程碑（FX 19）
+export const EVENT_IDS = ['coinrain', 'rush', 'clover', 'xpspring'];      // 随机事件（FX 20 的序号）
+export const EVENT_EVERY = [90, 150];                                     // 随机事件间隔（秒）
+export const PITY_AT = 5;                                                 // 连续 4 次无史诗/传说 → 第 5 次保底
+export const AFFIXES = {
+  swift: { name: '疾风', desc: '怪速 +15%，经验 +20%', spd: 1.15, xp: 1.2 },
+  rich: { name: '富饶', desc: '金币掉率 ×3，怪血 +10%', gold: 3, hp: 1.1 },
+  fragile: { name: '脆弱', desc: '玩家受伤 +25%，经验 +35%', dmgTaken: 1.25, xp: 1.35 },
+  swarm: { name: '虫群', desc: '怪量 +25%，经验 +25%', count: 1.25, xp: 1.25 },
+  lucky: { name: '幸运', desc: '稀有率 +50%', luck: 1.5 },
+};
+export const affixOf = (k) => (k && AFFIXES[k] ? AFFIXES[k] : null);      // 词缀 id → 倍率表（未知 / 空 → null：行为不变）
+
+const PICK_BY_CODE = new Map(PICKUPS.map((p, i) => [p.code, { ...p, idx: i }]));
+const PICK_R = 0.9;                 // 道具拾取半径（道具不被磁铁吸，原地浮动）
+
 /* 帧缓冲：主机的渲染与客户端的快照解码共用同一布局 */
 export function newFrame() {
   return {
-    ms: 0, ps: 0, go: 0, lv: [1, 0, 5], kl: 0, gd: 0, bo: null,
+    ms: 0, ps: 0, go: 0, lv: [1, 0, 5, 0, 0], kl: 0, gd: 0, bo: null,
     P: new Float32Array(64), nP: 0, E: new Float32Array(600), nE: 0, B: new Float32Array(200), nB: 0,
     G: new Float32Array(300), nG: 0, J: new Float32Array(240), nJ: 0, Z: new Float32Array(100), nZ: 0,
     U: new Float32Array(60), nU: 0, F: [],
@@ -44,6 +78,7 @@ export class Sim {
     this.rnd = mulberry32(o.seed || 12345);
     this.time = 0; this.tick = 0;
     this.hostId = o.hostId;
+    this.hostPause = o.hostPause !== false;   // 服务器权威模式传 false：房主选卡不暂停世界
     this.view = o.view || { hw: 14, hd: 26 };
     this.diff = diffOf(o.diff);   // 难度：普通 / 困难 / 噩梦（倍率表见 data.js 的 DIFFS）
     this.players = []; this.pm = new Map();
@@ -55,6 +90,15 @@ export class Sim {
     this.spawnAcc = 0; this.surgeT = 60; this.bossIdx = 1; this.boss = null;
     this.over = false; this.win = false; this.paused = false;
     this.curse = { hp: 1, count: 1 };
+    this.xpBuffT = 0;                                           // 全队双倍经验剩余秒数（xp2 道具）
+    this.affix = AFFIXES[o.affix] ? o.affix : null; this.af = affixOf(o.affix);   // 每日挑战词缀 id（可空）与倍率表
+    this.streak = 0; this.streakT = 0; this.bestStreak = 0;     // 连杀：计数 / 窗口剩余秒 / 本局最高
+    this.eventT = EVENT_EVERY[0] + this.rnd() * (EVENT_EVERY[1] - EVENT_EVERY[0]);   // 下一次随机事件倒计时
+    this.eventXpT = 0; this.eventGemT = 0; this.luckNext = 0; this.events = 0;       // 怪潮经验×2 / 宝石翻倍剩余秒 / 幸运草 / 已触发事件数
+    this.nbDrop = false; this.nbElite = false;                  // 新手：1 分钟必掉道具 / 2 分钟小精英
+    this.stats = { kills: 0, bossKills: 0, elites: 0, chests: 0, pickups: 0, reactions: 0, reactionBy: {}, bestStreak: 0, maxLevel: 1 };
+    this.rxFx = {};   // 反应飘字节流：每类 0.25 秒最多发一次 FX，期间计数合并（统计仍逐次计）
+    this.sceneT = DROP_TABLE.sceneEvery[0] + this.rnd() * (DROP_TABLE.sceneEvery[1] - DROP_TABLE.sceneEvery[0]);   // 场景刷新倒计时
     this.onBuild = null; this.onOffer = null; this.saved = new Map();
     for (const d of o.players) this.addPlayer(d);
     const n = this.players.length;
@@ -68,15 +112,15 @@ export class Sim {
       id: d.id, name: d.name || '幸存者', char: ci, isHost: d.id === this.hostId,
       x: 0, z: 0, mx: 0, mz: 0, fx: 1, fz: 0, lastIn: 0,
       hp: 100, maxHp: 100, shield: 0, shieldT: 0, cards: {}, weapons: [], st: null, revLeft: 0,
-      alive: true, dead: false, downT: 0, inv: 2, choosing: false, offer: null, offerT: 0, pending: 0, chestLuck: 0, rerolls: 3, revCd: 0, chT: 0, chId: 0,
-      dashT: 0, dashCd: 0, dashCdMax: 0, dashDx: 0, dashDz: 0, dashDmg: 0, dashElem: 'phys', dashTx: 0, dashTz: 0, blinkCd: 0, blinkCdMax: 0, shadowT: 3, shadowTMax: 3, purifyT: 0, bleedAcc: 0,
-      dmg: 0, kills: 0, gone: false, ver: 0,
+      alive: true, dead: false, downT: 0, inv: 2, choosing: false, offer: null, offerT: 0, pending: 0, pendingEvo: 0, offerKind: 'card', evoTier: 0, evoPath: -1, evoCounts: [0, 0, 0], chestLuck: 0, rerolls: 3, revCd: 0, chT: 0, chId: 0,
+      dashT: 0, dashCd: 0, dashCdMax: 0, dashDx: 0, dashDz: 0, dashDmg: 0, dashElem: 'phys', dashTx: 0, dashTz: 0, blinkCd: 0, blinkCdMax: 0, shadowT: 3, shadowTMax: 3, purifyT: 0, bleedAcc: 0, away: false,
+      dmg: 0, kills: 0, gone: false, ver: 0, starT: 0, speedT: 0, pity: 0,
     };
     this.players = this.players.filter((q) => q.id !== d.id);   // 重连：去掉掉线时的旧条目
     this.players.push(P); this.pm.set(P.id, P);
     const sv = this.saved.get(d.id);
     if (sv) {   // 断线重连：恢复掉线前的构筑
-      this.saved.delete(d.id); P.cards = sv.cards; P.weapons = sv.weapons; this.recalc(P);
+      this.saved.delete(d.id); P.cards = sv.cards; P.weapons = sv.weapons; const ev = evoNorm(sv.evo); P.evoTier = ev.tier; P.evoPath = ev.path; P.evoCounts = ev.counts; P.pendingEvo = sv.pendingEvo | 0; this.recalc(P);
       P.hp = Math.round(P.maxHp * 0.5); P.inv = 3; P.ver++; P.restored = true; P.x = sv.x; P.z = sv.z;
       if (this.onBuild) this.onBuild(P);
     } else this.give(P, 'w_' + CHARS[ci].weapon);
@@ -111,7 +155,7 @@ export class Sim {
   }
 
   recalc(P) {
-    const st = computeStats(CHARS[P.char], P.cards, P.weapons);
+    const st = computeStats(CHARS[P.char], P.cards, P.weapons, [P.evoTier, P.evoPath, ...P.evoCounts]);
     const old = P.maxHp;
     P.st = st; P.maxHp = Math.round(st.maxHp);
     if (P.maxHp > old) P.hp += P.maxHp - old;
@@ -123,11 +167,20 @@ export class Sim {
 
   buildOf(P) {
     return {
-      t: 'b', p: P.id, v: P.ver, n: P.name, ch: P.char, c: Object.entries(P.cards),
+      t: 'b', p: P.id, v: P.ver, n: P.name, ch: P.char, bf: CHARS[P.char].build, c: Object.entries(P.cards),
+      e: [P.evoTier, P.evoPath, ...P.evoCounts],   // 进化阶 + 方向 + 各方向层数（客人端模型重建 + 属性重算）
       w: P.weapons.map((w) => [w.id, w.lv, w.evo ? 1 : 0, w.mods.dmg, w.mods.amount, w.mods.area, w.mods.dur, w.mods.cd, w.mods.speed, w.mods.pierce]),
     };
   }
-  offerOf(P) { return { t: 'o', p: P.id, c: P.offer, r: P.rerolls, ch: P.chestLuck }; }
+  offerOf(P) {
+    if (P.offerKind === 'evo') {   // 每 10 级进化选择：三方向（名称/数值/形态说明随包发，客户端不查表也能画）
+      const dirs = evolutionOf(P.char).dirs;
+      return { t: 'o', p: P.id, kind: 'evo', c: [], r: 0, ch: 0, bf: CHARS[P.char].build,
+        evo: { tier: P.evoTier + 1, tierName: EVO_TIER_NAMES[P.evoTier + 1], level: this.level,
+          opts: dirs.map((d, i) => ({ path: i, name: d.name, title: d.title, desc: d.desc, icon: d.icon, color: d.color, layers: P.evoCounts[i] })) } };
+    }
+    return { t: 'o', p: P.id, kind: 'card', c: P.offer, r: P.rerolls, ch: P.chestLuck, hint: P.offerHint || [], bf: CHARS[P.char].build, info: (P.offer || []).map((k) => cardBuild(k)) };
+  }   // hint 武器进化提示；bf 流派 id；info 每张卡的 {build,branch,branchName,tier}
 
   heal(P, v) {
     if (!P.alive) return;
@@ -138,12 +191,20 @@ export class Sim {
 
   emit(a) { this.fx.push(a); if (this.nfx.length < 160) this.nfx.push(a); }
 
-  targets() { const a = []; for (const P of this.players) if (!P.gone && P.alive && !P.choosing) a.push(P); return a; }
+  targets() { const a = []; for (const P of this.players) if (!P.gone && !P.away && P.alive && !P.choosing) a.push(P); return a; }   // away=断线托管：敌人/宝石不以他为目标
   pickT() { const t = this.targets(); return t.length ? t[(this.rnd() * t.length) | 0] : null; }
   setInput(pid, mx, mz) { const P = this.pm.get(pid); if (!P || P.gone) return; P.mx = mx; P.mz = mz; P.lastIn = this.time; }
+  /* 断线托管（服务器权威）：角色留场站立无敌，不输出不拾取，等宽限内重连原样恢复 */
+  setAway(pid, away) {
+    const P = this.pm.get(pid); if (!P || P.gone) return null;
+    P.away = !!away; P.mx = 0; P.mz = 0;
+    if (away) { P.dashT = 0; }
+    else { P.inv = Math.max(P.inv, 2); P.lastIn = this.time; }   // 回来给 2 秒无敌缓冲（模型只闪烁不隐藏）
+    return P;
+  }
   removePlayer(pid) {
     const P = this.pm.get(pid); if (!P || P.gone) return;
-    this.saved.set(pid, { cards: P.cards, weapons: P.weapons, x: P.x, z: P.z });
+    this.saved.set(pid, { cards: P.cards, weapons: P.weapons, x: P.x, z: P.z, evo: [P.evoTier, P.evoPath, ...P.evoCounts], pendingEvo: P.pendingEvo });
     P.gone = true; P.alive = false; P.choosing = false; P.offer = null;
     this.summons = this.summons.filter((u) => u.owner !== pid);
     if (!this.players.some((q) => !q.gone && q.alive)) { this.over = true; if (!this.win) this.emit([13, 5]); }
@@ -177,20 +238,34 @@ export class Sim {
     return best;
   }
   randNear(x, z, r) { let pick = null, n = 0; this.near(x, z, r, (E) => { n++; if (this.rnd() * n < 1) pick = E; }); return pick; }
-  nearestPlayer(E) { let b = null, bd = 1e12; for (const P of this.players) { if (P.gone || !P.alive || P.choosing) continue; const d = (P.x - E.x) ** 2 + (P.z - E.z) ** 2; if (d < bd) { bd = d; b = P; } } return b; }
+  nearestPlayer(E) { let b = null, bd = 1e12; for (const P of this.players) { if (P.gone || P.away || !P.alive || P.choosing) continue; const d = (P.x - E.x) ** 2 + (P.z - E.z) ** 2; if (d < bd) { bd = d; b = P; } } return b; }
 
   /* ------------------------------------------------------------ 刷怪 */
   spawn(type, x, z, elite, hpMul) {
     if (this.enemies.length >= MAX_ENEMIES) return null;
-    const d = ENEMIES[type], m = this.time / 60, D = this.diff, k = elite || d.boss ? D.elite : 1;   // k：精英 / Boss 额外强度
-    const hp = d.hp * (1 + 0.35 * m + 0.03 * m * m) * this.curse.hp * (elite ? 8 : 1) * (hpMul || 1) * D.hp * k;
+    // nb：新手前 3 分钟的「怪弱」标记（生命 ×0.85），由 director 置位；直接调用 spawn() 不受影响
+    const d = ENEMIES[type], m = this.time / 60, D = this.diff, k = elite || d.boss ? D.elite : 1, af = this.af;   // k：精英 / Boss 额外强度
+    const sc = enemyScale(m, D);   // 时间阶梯曲线（血/伤/速，难度叠加已封顶，见 data.enemyScale）
+    const hp = d.hp * sc.hp * this.curse.hp * (elite ? 8 : 1) * (hpMul || 1) * k * (af && af.hp || 1) * (this.nbWeak && !elite && !d.boss ? 0.85 : 1);
     const E = {
-      id: this.eid++, type, x, z, hp, maxHp: hp, spd: d.spd * Math.min(1.6, 1 + 0.025 * m) * (0.9 + this.rnd() * 0.2),
-      dmg: d.dmg * (1 + 0.12 * m) * (elite ? 1.8 : 1) * D.dmg * k, r: d.r * (elite ? 1.6 : 1), elite: elite ? 1 : 0, boss: d.boss ? 1 : 0, dead: false, age: 0,
+      id: this.eid++, type, x, z, hp, maxHp: hp, spd: d.spd * sc.spd * (0.9 + this.rnd() * 0.2) * (af && af.spd || 1),
+      dmg: d.dmg * (sc.dmg / D.dmg) * (elite ? 1.8 : 1) * D.dmg * k, r: d.r * (elite ? 1.6 : 1), elite: elite ? 1 : 0, boss: d.boss ? 1 : 0, dead: false, age: 0, affixes: [],
       atkT: 0, shT: 1 + this.rnd() * 2, tg: 0, tgT: 0, skT: 3 + this.rnd() * 2, sk: 0, sx: 0, sz: 0, n: 0,
       burnT: 0, burnD: 0, poiT: 0, poiD: 0, slowT: 0, slowA: 0, frzT: 0, stunT: 0, dotAcc: 0, dotT: 0,
+      wetT: 0, windT: 0, vulnT: 0, vulnMul: 1, rxT: 0, mark: null,      // 团队反应：元素标记 {elem,by,until} / 破防 vuln / 反应冷却 rxT
       swT: 0, lzT: 0, dsT: 0, numT: 0, numAcc: 0, by: null,
     };
+    if (elite && sc.eliteAffix > 0) {
+      const pool = ELITE_AFFIXES.slice();
+      for (let i = 0; i < sc.eliteAffix && pool.length; i++) {
+        const a = pool.splice((this.rnd() * pool.length) | 0, 1)[0];
+        E.affixes.push(a.id);
+        if (a.id === 'swift') E.spd *= 1.25;
+        else if (a.id === 'armored') { E.hp *= 1.6; E.maxHp *= 1.6; }
+        else if (a.id === 'raging') E.dmg *= 1.4;
+        else if (a.id === 'giant') { E.r *= 1.3; E.hp *= 1.4; E.maxHp *= 1.4; }
+      }
+    }
     this.enemies.push(E); this.em.set(E.id, E);
     return E;
   }
@@ -208,10 +283,14 @@ export class Sim {
   }
 
   director(dt) {
-    const m = this.time / 60;
+    const m = this.time / 60, af = this.af;
     if (!this.targets().length) return;
-    const cap = Math.min(MAX_ENEMIES, (50 + 22 * m) * this.diff.spawn);                          // 同屏密度
-    this.spawnAcc += Math.min(34, 1.6 + 1.25 * m) * this.curse.count * this.diff.spawn * dt;   // 刷怪速率
+    this.nbWeak = this.time < 180;                                  // 新手前 3 分钟：普通怪更脆
+    this.nbGem = this.time < 60;                                    // 新手前 1 分钟：宝石价值 +50%
+    const nb = this.nbWeak ? 1.15 : 1, sw = af && af.count || 1;   // 新手前 3 分钟刷怪略密；swarm 词缀怪量 +25%
+    const sc = enemyScale(m, this.diff);
+    const cap = Math.min(MAX_ENEMIES, sc.cap * sw);                          // 同屏密度（时间阶梯，封顶 300×难度）
+    this.spawnAcc += sc.spawnRate * this.curse.count * nb * sw * dt;   // 刷怪速率（时间阶梯，封顶 30/秒×难度）
     while (this.spawnAcc >= 1) {
       this.spawnAcc -= 1;
       const P = this.pickT();
@@ -221,6 +300,51 @@ export class Sim {
     if (this.surgeT <= 0) { this.surgeT = 75; this.surge(m); }
     const bi = Math.floor(this.time / 300);
     if (bi >= this.bossIdx) { this.bossIdx = bi + 1; this.spawnBoss(bi); }
+    this.newbie(dt);
+  }
+
+  /* 新手前 3 分钟爽点：40 秒必掉一个随机道具（落在玩家脚边 2.5–4 米）、120 秒必出一只小精英（必掉宝箱） */
+  newbie() {
+    const P = this.pickT(); if (!P) return;
+    if (!this.nbDrop && this.time >= 40) {
+      this.nbDrop = true;
+      const a = this.rnd() * TAU, d = 2.5 + this.rnd() * 1.5;
+      this.dropPickup(clamp(P.x + Math.cos(a) * d, -ARENA + 2, ARENA - 2), clamp(P.z + Math.sin(a) * d, -ARENA + 2, ARENA - 2));
+    }
+    if (!this.nbElite && this.time >= 120) {
+      this.nbElite = true;
+      const p = this.spawnPoint(P);
+      const E = this.spawn(E_GRUNT, p[0], p[1], 1, 0.6);        // 小精英：精英模板但血量 ×0.6
+      if (E) { E.nb = 1; this.emit([13, 1]); }
+    }
+  }
+
+  /* 随机事件：每 90–150 秒一种（不与 Boss 同秒触发；Boss 在场或刚出场 15 秒内顺延） */
+  stepEvents(dt) {
+    if (this.eventXpT > 0) this.eventXpT -= dt;
+    if (this.eventGemT > 0) this.eventGemT -= dt;
+    this.eventT -= dt;
+    if (this.eventT > 0) return;
+    this.eventT = EVENT_EVERY[0] + this.rnd() * (EVENT_EVERY[1] - EVENT_EVERY[0]);
+    const bossOn = this.boss && !this.boss.dead, bi = Math.floor(this.time / 300);
+    if (bossOn || bi >= this.bossIdx || (bi >= 1 && this.time - bi * 300 < 15)) return;   // Boss 战 / Boss 登场前后不搞事
+    const P = this.pickT(); if (!P) return;
+    const k = (this.rnd() * EVENT_IDS.length) | 0;
+    this.events++;
+    this.emit([20, k]);
+    if (k === 0) {                                                // 金币雨：玩家周围 7–10 米一圈掉 12 枚金币（走出磁吸范围，要走过去捡）
+      const off = this.rnd() * TAU;
+      for (let i = 0; i < 12; i++) { const a = off + (i * TAU) / 12, r = 7 + this.rnd() * 3; this.drop(P.x + Math.cos(a) * r, P.z + Math.sin(a) * r, -3); }
+    } else if (k === 1) {                                         // 怪潮突袭：快怪从四周合围 + 20 秒击杀经验 ×2
+      const cap = Math.min(MAX_ENEMIES, enemyScale(this.time / 60, this.diff).cap);
+      const n = Math.max(0, Math.min(Math.round(16 * this.diff.spawn * (this.af && this.af.count || 1)), cap - this.enemies.length)), off = this.rnd() * TAU;
+      for (let i = 0; i < n; i++) { const a = off + (i * TAU) / n; this.spawn(E_RUNNER, clamp(P.x + Math.cos(a) * 24, -ARENA + 1, ARENA - 1), clamp(P.z + Math.sin(a) * 24, -ARENA + 1, ARENA - 1), 0, 0.7); }
+      this.eventXpT = 20;
+    } else if (k === 2) this.luckNext = 1;                        // 幸运草：下一次选卡稀有率大增
+    else {                                                        // 经验泉涌：全场宝石价值翻倍 25 秒 + 直接给一笔经验
+      this.eventGemT = 25;
+      this.addXp(this.need * 0.25);
+    }
   }
 
   waveSpawn(m, x, z) {
@@ -228,12 +352,13 @@ export class Sim {
     let s = 0; for (const v of w) s += v;
     let r = this.rnd() * s, t = 0;
     for (let i = 0; i < 5; i++) { r -= w[i]; if (r <= 0) { t = i; break; } }
-    this.spawn(t, x, z, m > 1.5 && this.rnd() < Math.min(0.03, 0.004 * m) ? 1 : 0);
+    this.spawn(t, x, z, this.rnd() < enemyScale(m, this.diff).eliteChance ? 1 : 0);
   }
 
   surge(m) {
     const P = this.pickT(); if (!P) return;
-    const n = Math.min(60, 14 + 2 * m) * this.diff.spawn, off = this.rnd() * TAU;
+    const cap = Math.min(MAX_ENEMIES, enemyScale(m, this.diff).cap);
+    const n = Math.max(0, Math.min(Math.min(70, 14 + 2.5 * m) * this.diff.spawn, cap - this.enemies.length)), off = this.rnd() * TAU;   // 怪潮也受同屏密度上限约束
     for (let i = 0; i < n; i++) {
       const a = off + (i * TAU) / n;
       this.spawn(this.rnd() < 0.6 ? E_RUNNER : E_GRUNT, clamp(P.x + Math.cos(a) * 26, -ARENA + 1, ARENA - 1), clamp(P.z + Math.sin(a) * 26, -ARENA + 1, ARENA - 1), 0);
@@ -245,8 +370,9 @@ export class Sim {
     const P = this.pickT(); if (!P) return;
     const type = k >= 6 ? 9 : 6 + ((k - 1) % 3);
     const a = this.rnd() * TAU;
-    const E = this.spawn(type, clamp(P.x + Math.cos(a) * 16, -ARENA + 4, ARENA - 4), clamp(P.z + Math.sin(a) * 16, -ARENA + 4, ARENA - 4), 0, 1 + 0.2 * k);
-    if (E) { this.boss = E; this.emit([13, 2]); this.emit([2, r1(E.x), r1(E.z), 5, 4]); }
+    const sc = enemyScale(this.time / 60, this.diff);
+    const E = this.spawn(type, clamp(P.x + Math.cos(a) * 16, -ARENA + 4, ARENA - 4), clamp(P.z + Math.sin(a) * 16, -ARENA + 4, ARENA - 4), 0, sc.bossHp);
+    if (E) { E.dmg *= sc.bossDmg; E.bossRound = sc.bossRound; this.boss = E; this.emit([13, 2]); this.emit([2, r1(E.x), r1(E.z), 5, 4]); }
   }
 
   /* ------------------------------------------------------------ 伤害结算 */
@@ -259,7 +385,11 @@ export class Sim {
       dmg *= elem === 'phys' ? st.physMul : (st.elemMul[elem] || 1);
       if (o.summon) dmg *= st.summonMul;
       if (st.brittle && (E.slowT > 0 || E.frzT > 0)) dmg *= 1.2;
+      if (E.vulnT > this.time) dmg *= E.vulnMul;   // 破防类团队反应：受伤放大
     }
+    // 队友配合元素反应（仅联机、房主/服务器权威判定）：先判反应再结算本击，反应伤害走 dot 通道不递归
+    const markElem = o.noMark ? null : this.hitElem(P, elem, o);
+    if (markElem && !o.dot && !o.reactDmg) this.teamReact(E, P, markElem, dmg);
     E.hp -= dmg; E.by = P;
     P.dmg += dmg;
     if (st.leech > 0 && P.alive && P.hp < P.maxHp) P.hp = Math.min(P.maxHp, P.hp + dmg * st.leech);
@@ -288,6 +418,75 @@ export class Sim {
     if (crit && st.critZap && this.rnd() < 0.2) this.zap(E, P, dmg * 0.6, 3);
   }
 
+  /* 命中元素归一：武器元素优先，aura（风/水）次之；物理按职业签名（圣骑士=圣光、影刃=影），召唤=工程 */
+  hitElem(P, elem, o) {
+    if (o && o.aura) return o.aura;
+    if (elem === 'summon') return 'tech';
+    if (elem === 'phys') return P.char === 3 ? 'holy' : P.char === 6 ? 'shadow' : 'phys';
+    return elem;
+  }
+  teamSize() { return this.players.filter((q) => !q.gone).length; }
+  /* 给敌人打元素标记（来源玩家+元素+4 秒时限）；单人不打标记（单人流派内不搞反应） */
+  markElem(E, P, elem) {
+    if (!elem || this.teamSize() < 2 || E.dead) return;
+    E.mark = { elem, by: P.id, until: this.time + 4 };
+  }
+  /* 另一名玩家不同元素命中带标记敌人 → 触发团队反应；同人/同元素/标记过期只刷新标记 */
+  teamReact(E, P, elem, hitDmg) {
+    if (this.teamSize() < 2) return null;
+    const m = E.mark;
+    if (!m || m.until <= this.time || m.by === P.id || m.elem === elem) { this.markElem(E, P, elem); return null; }
+    if (this.time < E.rxT) { this.markElem(E, P, elem); return null; }   // 单敌人反应冷却 0.8 秒，防同帧连环刷
+    const rx = reactionOf(m.elem, elem);
+    if (!rx) { this.markElem(E, P, elem); return null; }
+    E.rxT = this.time + 0.8;
+    this.markElem(E, P, elem);   // 触发后换成触发者元素，队友可再接下一反应
+    this.triggerReaction(E, P, rx, hitDmg, m);
+    return rx;
+  }
+  triggerReaction(E, P, rx, hitDmg, mark) {
+    const st = P.st;
+    this.stats.reactions++;
+    this.stats.reactionBy[rx.name] = (this.stats.reactionBy[rx.name] || 0) + 1;
+    // 飘字/特效节流：同类 0.25 秒合并一次并带计数（render 合并飘字 ×N，audio 另有 300ms+全局上限）
+    const slot = this.rxFx[rx.idx] || (this.rxFx[rx.idx] = { at: -9, n: 0 });
+    slot.n++;
+    if (this.time - slot.at >= 0.25) { this.emit([18, r1(E.x), r1(E.z), rx.idx, slot.n]); slot.at = this.time; slot.n = 0; }
+    const base = (14 + hitDmg * rx.dmg) * st.might;
+    const aoe = (mul, elem2) => { const list = []; this.near(E.x, E.z, rx.r, (O) => list.push(O)); for (const O of list) if (!O.dead) this.hurt(O, base * mul, P, elem2 || 'phys', { dot: true, noProc: true, reactDmg: true, noMark: true }); };
+    if (rx.kind === 'burst') {
+      let d = base;
+      if (rx.name === '湮灭') d = Math.min(base * 1.4, Math.max(base, E.maxHp * (E.boss || E.elite ? 0.06 : 0.35)));
+      if (!E.dead) this.hurt(E, d, P, 'phys', { dot: true, noProc: true, reactDmg: true, noMark: true });
+      aoe(0.55);
+      if (rx.name === '过载' && !E.boss) E.stunT = Math.max(E.stunT, 0.5);
+    } else if (rx.kind === 'spread') {
+      aoe(0.5);
+      this.near(E.x, E.z, rx.r, (O) => { if (rx.a === 'fire' || rx.b === 'fire') { O.burnT = 3; O.burnD = Math.max(O.burnD, base * 0.22 * st.dotMul); } else { O.poiT = 4; O.poiD = Math.max(O.poiD, base * 0.2 * st.dotMul); } });
+    } else if (rx.kind === 'stun') {
+      if (!E.boss) E.stunT = Math.max(E.stunT, 0.8); else E.stunT = Math.max(E.stunT, 0.25);
+      E.poiT = 4; E.poiD = Math.max(E.poiD, base * 0.3 * st.dotMul);
+      aoe(0.45);
+    } else if (rx.kind === 'vuln') {
+      E.vulnT = this.time + 4; E.vulnMul = Math.max(E.vulnMul, rx.name === '超导破防' ? 1.4 : 1.35);
+      aoe(0.5);
+      this.near(E.x, E.z, rx.r, (O) => { O.vulnT = this.time + 4; O.vulnMul = Math.max(O.vulnMul, 1.25); });
+    } else if (rx.kind === 'freeze') {
+      aoe(0.55, 'frost');
+      this.near(E.x, E.z, rx.r, (O) => { if (!O.boss) O.frzT = Math.max(O.frzT, 1.1); O.slowT = Math.max(O.slowT, 2); O.slowA = Math.max(O.slowA, 0.45); });
+    } else if (rx.kind === 'chain') {
+      aoe(0.4, 'lightning');
+      this.zap(E, P, base * 0.7, 3);
+    } else if (rx.kind === 'dot') {
+      E.poiT = 5; E.poiD = Math.max(E.poiD, base * 0.38 * st.dotMul);
+      if (rx.a === 'fire' || rx.b === 'fire') { E.burnT = 4; E.burnD = Math.max(E.burnD, base * 0.3 * st.dotMul); }
+      aoe(0.45);
+    } else if (rx.kind === 'heal') {
+      aoe(0.65);
+      for (const q of this.players) if (!q.gone && q.alive) this.heal(q, 4 + q.maxHp * 0.015);
+    }
+  }
+
   zap(E, P, dmg, n) {
     const set = new Set([E]); let from = E; const pts = [r1(E.x), r1(E.z)];
     for (let i = 0; i < n; i++) {
@@ -300,19 +499,35 @@ export class Sim {
   kill(E, P) {
     if (E.dead) return;
     E.dead = true; this.kills++; P.kills++;
+    const S = this.stats; S.kills++;
     if (E.numAcc >= 1) this.emit([0, r1(E.x), r1(E.z), Math.round(E.numAcc), 0]);
-    const d = ENEMIES[E.type], st = P.st, D = this.diff;
+    const d = ENEMIES[E.type], st = P.st, D = this.diff, af = this.af;
     this.emit([3, r1(E.x), r1(E.z), E.type, E.elite ? 1.6 : 1]);
+    // 连杀：击杀 +1 并刷新 3 秒窗口；里程碑给递增奖励
+    this.streak++; this.streakT = STREAK_WINDOW;
+    if (this.streak > this.bestStreak) this.bestStreak = this.streak;
+    if (this.streak > S.bestStreak) S.bestStreak = this.streak;
+    const mi = STREAK_MILESTONES.indexOf(this.streak);
+    if (mi >= 0) this.streakReward(mi);
     if (E.boss) {
-      this.emit([13, 4]); this.drop(E.x, E.z, -2); this.boss = null;
+      S.bossKills++;
+      this.emit([13, 4]); this.dropChest(E.x, E.z, true); this.boss = null;   // Boss 必掉宝箱
+      this.emit([21, r1(E.x), r1(E.z)]);                       // Boss 大奖励：全队开箱（保底史诗倾向）
+      for (const q of this.players) if (!q.gone && q.alive) { q.pending++; q.chestLuck = 2; this.heal(q, q.maxHp * 0.25); }
       for (let i = Math.round(8 * D.drop); i > 0; i--) this.drop(E.x + (this.rnd() - 0.5) * 5, E.z + (this.rnd() - 0.5) * 5, 10);
       if (E.type === 9) { this.win = true; this.over = true; this.emit([13, 3]); }
     } else if (E.elite) {
-      this.drop(E.x, E.z, -2);
+      S.elites++;
+      // 精英 30% 掉宝箱（DROP_TABLE.eliteChest），没掉则给随机道具；宝箱同屏上限由 dropChest 控制
+      if (E.nb || this.rnd() < (DROP_TABLE.eliteChest != null ? DROP_TABLE.eliteChest : 0.3)) this.dropChest(E.x, E.z);   // 新手小精英必掉（教学奖励），普通精英 30%
+      else this.dropPickup(E.x + 0.8, E.z + 0.4);
       for (let i = Math.round(5 * D.drop); i > 0; i--) this.drop(E.x + (this.rnd() - 0.5) * 3, E.z + (this.rnd() - 0.5) * 3, 5);
-    } else this.drop(E.x, E.z, d.xp);
-    if (this.rnd() < 0.006 * D.drop) this.drop(E.x, E.z, -1);
-    if (this.rnd() < Math.min(1, (0.02 + 0.04 * st.gold) * D.drop)) this.drop(E.x, E.z, -3);
+    } else this.drop(E.x, E.z, this.eventXpT > 0 ? d.xp * 2 : d.xp);   // 怪潮突袭期间击杀经验 ×2
+    // 随机道具（不含宝箱）：普通怪 killChance×diff.drop；Boss 必掉一件；精英已在上面结算
+    const pc = E.boss ? DROP_TABLE.bossChance : E.elite ? 0 : DROP_TABLE.killChance * D.drop;
+    if (this.rnd() < pc) this.dropPickup(E.x, E.z);
+    if (!E.boss && !E.elite && this.rnd() < 0.006 * D.drop) this.drop(E.x, E.z, -1);
+    if (this.rnd() < Math.min(1, (0.02 + 0.04 * st.gold) * D.drop * (af && af.gold || 1))) this.drop(E.x, E.z, -3);   // rich 词缀：金币掉率 ×3
     if (d.split) for (let i = 0; i < d.split; i++) { const a = this.rnd() * TAU; this.spawn(E_MINI, E.x + Math.cos(a) * 0.8, E.z + Math.sin(a) * 0.8, 0); }
     const by = E.by || P;
     if (E.burnT > 0 && st.burnBoom) {
@@ -322,13 +537,23 @@ export class Sim {
     if (E.poiT > 0 && st.poisonBoom) this.zone(2, E.x, E.z, { r: 2, t: 2.5, dps: 4 * st.might * st.elemMul.poison * st.dotMul, by });
   }
 
+  /* 连杀里程碑奖励（档位 0..4 递增）：回血 → 经验 → 随机道具掉在玩家脚下 → 经验 + 道具 → 宝箱 */
+  streakReward(tier) {
+    const P = this.pickT(); if (!P) return;
+    this.emit([19, STREAK_MILESTONES[tier]]);
+    this.heal(P, P.maxHp * (0.06 + 0.04 * tier));
+    if (tier >= 1) this.addXp(this.need * (0.08 + 0.07 * tier));
+    if (tier >= 2) this.dropPickup(P.x, P.z);
+    if (tier >= 4) this.dropChest(P.x + 0.8, P.z);
+  }
+
   hurtPlayer(P, dmg, src) {
-    if (!P.alive || P.inv > 0 || P.dashT > 0 || P.choosing || P.gone || this.over) return false;   // 冲刺中无敌：不结算接触/弹幕伤害
+    if (!P.alive || P.away || P.inv > 0 || P.dashT > 0 || P.choosing || P.gone || this.over) return false;   // 冲刺/托管中无敌：不结算接触/弹幕伤害
     const st = P.st;
     if (st.dodge > 0 && this.rnd() < st.dodge) { this.emit([16, r1(P.x), r1(P.z), 2]); return false; }
     if (st.block > 0 && this.rnd() < st.block) { this.emit([16, r1(P.x), r1(P.z), 0]); return false; }
     if (P.chT > 0) { P.chT = 0; P.chId = 0; }   // 引导复活时挨打（未闪避 / 未格挡）→ 中断，进度清零
-    dmg *= st.dmgTaken;
+    dmg *= st.dmgTaken * (this.af && this.af.dmgTaken || 1);   // fragile 词缀：玩家受伤 +25%
     if (P.shield > 0) {
       const a = Math.min(P.shield, dmg); P.shield -= a; dmg -= a;
       if (P.shield <= 0) this.emit([16, r1(P.x), r1(P.z), 3]);
@@ -357,41 +582,163 @@ export class Sim {
   }
 
   /* ------------------------------------------------------------ 掉落与经验 */
-  drop(x, z, v) {
+  drop(x, z, v, life) {
     if (this.gems.length >= MAX_GEMS) { if (v > 0) { const g = this.gems[0]; if (g.v > 0) g.v += v; } return; }
-    this.gems.push({ x: clamp(x, -ARENA + 1, ARENA - 1), z: clamp(z, -ARENA + 1, ARENA - 1), v, m: 0 });
+    // life：道具的存活秒数（到期消失）；普通宝石 life=0 永不过期
+    this.gems.push({ x: clamp(x, -ARENA + 1, ARENA - 1), z: clamp(z, -ARENA + 1, ARENA - 1), v, m: 0, life: life || 0 });
   }
 
+  /* 按权重随机抽一个道具，返回 code（-1 回血 / -2 宝箱 / -10 磁铁 / -11 炸弹 / -12 双倍经验 / -13 无敌星 / -14 加速） */
+  rollPickup() {
+    // 随机池不出宝箱（chestRandom=0）：宝箱只来自精英 30% / Boss 必掉 / 连杀里程碑
+    const pool = PICKUPS.filter((p) => p.id !== 'chest' || DROP_TABLE.chestRandom > 0);
+    let s = 0; for (const p of pool) s += p.weight * (p.id === 'chest' ? DROP_TABLE.chestRandom : 1);
+    let r = this.rnd() * s;
+    for (const p of pool) { r -= p.weight * (p.id === 'chest' ? DROP_TABLE.chestRandom : 1); if (r <= 0) return p.code; }
+    return pool[0].code;
+  }
+  dropPickup(x, z, code) { this.drop(x, z, code != null ? code : this.rollPickup(), DROP_TABLE.life); }
+  chestCount() { let n = 0; for (const g of this.gems) if (g.v === -2) n++; return n; }
+  /* 宝箱掉落：同屏上限 chestCap（Boss 必掉可超 1 个）；超限改掉金币，不再刷宝箱 */
+  dropChest(x, z, force) {
+    if (this.chestCount() >= (DROP_TABLE.chestCap || 2) + (force ? 1 : 0)) { this.drop(x, z, -3); return false; }
+    this.drop(x, z, -2, DROP_TABLE.life); return true;
+  }
+
+  /* 场景刷新：每隔 sceneEvery 秒，在随机存活玩家附近 8–16 米放一个随机道具（场上道具数 < sceneCap） */
+  stepScene(dt) {
+    this.sceneT -= dt;
+    if (this.sceneT > 0) return;
+    if (this.players.some((P) => !P.gone && P.choosing)) { this.sceneT = 5; return; }   // 任一玩家选卡期间不刷场景道具/宝箱，顺延 5 秒
+    const a = DROP_TABLE.sceneEvery;
+    this.sceneT = a[0] + this.rnd() * (a[1] - a[0]);
+    let n = 0; for (const g of this.gems) if (g.v < 0 && g.v !== -3) n++;
+    if (n >= DROP_TABLE.sceneCap) return;
+    const P = this.pickT(); if (!P) return;
+    const an = this.rnd() * TAU, d = 8 + this.rnd() * 8;
+    this.dropPickup(clamp(P.x + Math.cos(an) * d, -ARENA + 2, ARENA - 2), clamp(P.z + Math.sin(an) * d, -ARENA + 2, ARENA - 2));
+  }
+
+  /* 道具 / 宝石拾取生效 */
   collect(g, P) {
-    if (g.v === -1) { this.heal(P, P.maxHp * 0.25); this.emit([9, r1(g.x), r1(g.z), 1]); }
-    else if (g.v === -3) { this.gold++; this.addXp(3 * (1 + 0.2 * P.st.gold) * P.st.xpMul); this.emit([9, r1(g.x), r1(g.z), 2]); }
-    else if (g.v === -2) { P.pending++; P.chestLuck = 1; this.heal(P, P.maxHp * 0.2); this.emit([10, r1(g.x), r1(g.z), P.id]); }
-    else { this.addXp(g.v * P.st.xpMul); this.emit([9, r1(g.x), r1(g.z), 0]); }
+    const pk = PICK_BY_CODE.get(g.v);
+    if (pk) {
+      const x = r1(g.x), z = r1(g.z);
+      this.stats.pickups++;
+      if (pk.id === 'heal') { this.heal(P, P.maxHp * 0.25); this.emit([9, x, z, 1]); }
+      else if (pk.id === 'chest') {
+        this.stats.chests++;
+        P.pending++; P.chestLuck = Math.max(P.chestLuck | 0, 1); this.heal(P, P.maxHp * 0.2);   // 不覆盖 Boss 大奖励的 chestLuck=2
+        if (this.rnd() < 0.5) { this.gold += 5 + Math.floor(this.rnd() * 6); this.emit([9, x, z, 2]); }
+        else this.addXp(this.need * 0.15);
+        this.emit([10, x, z, P.id]);
+      } else {
+        if (pk.id === 'magnet') { for (const q of this.gems) if (q.v > 0) q.m = 1; }
+        else if (pk.id === 'bomb') this.bomb(P);
+        else if (pk.id === 'xp2') this.xpBuffT = 30;
+        else if (pk.id === 'star') { P.starT = 8; P.inv = Math.max(P.inv, 8); }
+        else if (pk.id === 'speed') P.speedT = 12;
+        this.emit([17, x, z, pk.idx, P.id]);
+      }
+      return;
+    }
+    // 新手前 60 秒宝石价值 +50%（nbGem 由 director 置位）；经验泉涌期间全场宝石价值翻倍
+    const vm = (this.nbGem ? 1.5 : 1) * (this.eventGemT > 0 ? 2 : 1);
+    if (g.v === -3) { this.gold++; this.addXp(3 * vm * (1 + 0.2 * P.st.gold) * P.st.xpMul); this.emit([9, r1(g.x), r1(g.z), 2]); }
+    else { this.addXp(g.v * vm * P.st.xpMul); this.emit([9, r1(g.x), r1(g.z), 0]); }
+  }
+
+  /* 炸弹：以拾取者为中心半径 18，小怪大伤害（随 might / 时间成长），精英与 Boss 不超过其最大生命的 8% */
+  bomb(P) {
+    const m = this.time / 60, st = P.st, base = (40 + 25 * m) * st.might;
+    const list = [];
+    for (const E of this.enemies) { if (E.dead) continue; const d = Math.hypot(E.x - P.x, E.z - P.z); if (d <= 18 + E.r) list.push(E); }
+    for (const E of list) {
+      const dmg = E.elite || E.boss ? Math.min(base, E.maxHp * 0.08) : base;
+      this.hurt(E, dmg, P, 'fire', { dot: true, noProc: true, react: true });
+    }
+    this.emit([2, r1(P.x), r1(P.z), 18, 1]);
   }
 
   addXp(v) {
-    this.xp += v * this.diff.xp;
+    if (this.xpBuffT > 0) v *= 2;                                // xp2：全队双倍经验
+    this.xp += v * this.diff.xp * (this.af && this.af.xp || 1);   // 词缀经验加成（swift/fragile/swarm）
     while (this.xp >= this.need) {
       this.xp -= this.need; this.level++; this.need = xpNeed(this.level);
-      for (const P of this.players) if (!P.gone && P.alive) { P.pending++; this.emit([6, P.id, r1(P.x), r1(P.z)]); }
+      if (this.level > this.stats.maxLevel) this.stats.maxLevel = this.level;
+      const evoLv = EVO_LEVELS.includes(this.level);   // 10/20/30 级：每人一次进化选择（先于普通选卡打开）
+      for (const P of this.players) if (!P.gone) {
+        if (P.alive) { P.pending++; this.emit([6, P.id, r1(P.x), r1(P.z)]); }
+        if (evoLv && P.evoTier + P.pendingEvo < 3) P.pendingEvo++;   // 倒地/阵亡也记账，复活后补选
+      }
     }
   }
 
   /* ------------------------------------------------------------ 升级三选一 */
-  makeOffer(P) {
-    const out = [], pool = [], st = P.st;
-    const luck = st.luck + (P.chestLuck ? 1 : 0);
+  /* 选项的进化提示：本身就是进化卡（evo），或选了它就能解锁某个进化（unlock：武器满级 + 指定被动满级同时满足） */
+  /* 进化条件（新）：流派内集齐核心件（EVOS.core 全部拥有）+ 进化武器满级（lv5）。
+     hint=unlock 表示选了这张卡就集齐/满级，下一次选卡会出现进化选项。 */
+  evoReady(P, e) {
+    const w = P.weapons.find((x) => x.id === e.weapon);
+    if (!w || w.evo || w.lv < 5) return false;
+    return e.core.every((id) => id.startsWith('w_') ? P.weapons.some((x) => x.id === id.slice(2)) : (P.cards[id] || 0) > 0);
+  }
+  evoHint(P, key) {
+    const c = cardOf(key), a = cardArg(key); if (!c) return null;
     for (const id in EVOS) {
       const e = EVOS[id], w = P.weapons.find((x) => x.id === e.weapon);
-      if (w && !w.evo && w.lv >= 5 && (P.cards[e.need] || 0) >= 5) out.push(id);
+      if (!w || w.evo) continue;
+      if (c.evo) { if (c.evo === e.weapon && this.evoReady(P, e)) return { k: 'evo', id, name: e.name }; continue; }
+      const coreAfter = e.core.every((cid) => {
+        if (cid.startsWith('w_')) return P.weapons.some((x) => x.id === cid.slice(2)) || c.weapon === cid.slice(2);
+        return (P.cards[cid] || 0) > 0 || c.id === cid;
+      });
+      const wlv = c.weapon === e.weapon || (c.up === 'lv' && a === e.weapon) ? w.lv + 1 : w.lv;
+      if (coreAfter && wlv >= 5 && !this.evoReady(P, e)) return { k: 'unlock', id, name: e.name };
     }
+    return null;
+  }
+
+  /* 保底：把 out 的最后一个普通选项换成 pool 中指定稀有度（按 tiers 顺序兜底）的卡 */
+  forceRarity(out, pool, tiers) {
+    for (const t of tiers) {
+      const idx = [];
+      for (let i = 0; i < pool.length; i++) { const c = cardOf(pool[i][0]); if (c && c.rarity === t) idx.push(i); }
+      if (!idx.length) continue;
+      const j = idx[(this.rnd() * idx.length) | 0], k = pool[j][0];
+      pool[j] = pool[pool.length - 1]; pool.pop();
+      if (out.length < 3) out.push(k); else out[out.length - 1] = k;   // 进化选项排在最前，不会被换掉
+      return true;
+    }
+    return false;
+  }
+
+  makeOffer(P) {
+    const out = [], pool = [], st = P.st, af = this.af, cl = P.chestLuck | 0, clover = this.luckNext ? 3 : 0;
+    const luck = st.luck + cl + clover;                              // chestLuck：1 宝箱 / 2 Boss 大奖励（保底史诗倾向）；幸运草 +3
+    const al = af && af.luck || 1;                                  // lucky 词缀：非普通卡权重 ×1.5
+    const hi = (cl >= 2 ? 3 : 1) * (clover ? 2 : 1);                // Boss 箱 / 幸运草：史诗传说再加权
+    this.luckNext = 0;                                               // 幸运草只作用一次选卡
+    for (const id in EVOS) { if (this.evoReady(P, EVOS[id])) out.push(id); }   // 集齐核心件 + 主武器满级 → 进化选项
     const nPass = Object.keys(P.cards).filter((k) => CARD[k] && CARD[k].cat === 'passive').length;
     const nW = P.weapons.length;
     const solo = this.players.filter((q) => !q.gone).length < 2;   // 「复活队友」联机专属：单人不出
+    const myBuild = CHARS[P.char].build;   // 开局角色定流派：只出本流派卡 + 少量通用卡
+    // 分支均衡：各流派三分支卡数不齐（圣光 14 张 vs 剑道 6 张、剑道范围分支无专属卡），
+    // 稀缺分支加权、已堆高的分支降权，让三分支都拿得到卡、不被单一分支淹没。
+    const brAvail = { burst: 0, sustain: 0, area: 0 }, brOwned = { burst: 0, sustain: 0, area: 0 };
+    for (const c of CARDS) if ((c.build === myBuild || c.build === 'common') && brAvail[c.branch] != null) brAvail[c.branch] += RARITY[c.rarity].w;   // 按稀有度权重计可用量（普通卡权重 60，远高于史诗 10）
+    for (const id in P.cards) { const c = CARD[id]; if (c && brOwned[c.branch] != null) brOwned[c.branch] += P.cards[id]; }
+    for (const ww of P.weapons) { const c = CARD['w_' + ww.id]; if (c && brOwned[c.branch] != null) brOwned[c.branch]++; }
+    const brAvg = (brOwned.burst + brOwned.sustain + brOwned.area) / 3;
+    const brAvailAvg = (brAvail.burst + brAvail.sustain + brAvail.area) / 3;
+    const brW = (br) => brAvail[br] == null ? 1
+      : Math.min(2.6, Math.max(0.5, Math.pow(brAvailAvg / Math.max(1, brAvail[br]), 0.9))) * Math.min(1.45, Math.max(0.8, 1 + 0.16 * (brAvg - brOwned[br])));
     for (const c of CARDS) {
       if (c.cat === 'evo') continue;
+      if (c.build !== myBuild && c.build !== 'common') continue;
       if (c.id === 'f_revive' && solo) continue;
-      let w = RARITY[c.rarity].w * (c.rarity === 'common' ? 1 : 1 + luck);
+      let w = RARITY[c.rarity].w * (c.rarity === 'common' ? 1 : (1 + luck) * al * (c.rarity === 'epic' || c.rarity === 'legend' ? hi : 1));
       if (c.weapon) {
         const ww = P.weapons.find((x) => x.id === c.weapon);
         if (ww) { if (ww.evo || ww.lv >= 5) continue; w *= 0.7; }
@@ -399,7 +746,7 @@ export class Sim {
       } else if (c.up) {
         for (const ww of P.weapons) {
           if (c.up === 'lv') { if (ww.evo || ww.lv >= 5) continue; } else if (ww.mods[c.up] >= 3) continue;
-          pool.push([c.id + '@' + ww.id, (w * (c.up === 'lv' ? 0.8 : 1)) / Math.sqrt(nW)]);
+          pool.push([c.id + '@' + ww.id, (w * (c.up === 'lv' ? 0.8 : 1) * brW(c.branch)) / Math.sqrt(nW)]);
         }
         continue;
       } else {
@@ -409,7 +756,7 @@ export class Sim {
         if (c.cat === 'curse') w *= 0.5;
         if (lv) w *= 1.25;
       }
-      pool.push([c.id, w]);
+      pool.push([c.id, (c.build === 'common' ? w * 0.35 : w) * brW(c.branch)]);   // 通用卡权重压低：选卡以本流派升级方向为主；再乘分支均衡权重
     }
     while (out.length < 3 && pool.length) {
       let s = 0; for (const p of pool) s += p[1];
@@ -418,28 +765,56 @@ export class Sim {
       const k = pool[i][0]; pool[i] = pool[pool.length - 1]; pool.pop();
       if (out.indexOf(k) < 0) out.push(k);
     }
+    // 稀有保底：连续 4 次选卡无史诗 / 传说 → 第 5 次必出至少 1 张史诗（池中无史诗 → 传说 → 稀有兜底）
+    const isHi = (k) => { const c = cardOf(k); return !!c && (c.rarity === 'epic' || c.rarity === 'legend'); };
+    if (P.pity >= PITY_AT - 1 && !out.some(isHi)) this.forceRarity(out, pool, ['epic', 'legend', 'rare']);
+    P.pity = out.some(isHi) ? 0 : (P.pity | 0) + 1;
+    P.offerHint = out.map((k) => this.evoHint(P, k));                // 与选项等长：有进化提示为 {k:'evo'|'unlock',id,name}，否则 null
     return out;
   }
 
   openOffer(P) {
-    P.pending--; P.offer = this.makeOffer(P); P.choosing = true;
+    // 进化优先于普通选卡：本人暂停（choosing 无敌+不被索敌，复用选卡逻辑），队友继续打
+    if (P.pendingEvo > 0 && P.evoTier < 3) {
+      P.pendingEvo--; P.offerKind = 'evo'; P.offer = [0, 1, 2];
+    } else {
+      if (P.pending <= 0) return;
+      P.pending--; P.offerKind = 'card'; P.offer = this.makeOffer(P);
+    }
+    P.choosing = true;
     P.offerT = P.isHost ? 20 : 15; P.mx = 0; P.mz = 0; P.dashT = 0;
     if (this.onOffer) this.onOffer(P);
   }
+  /* 应用一次进化：阶位 +1、方向层数 +1、属性重算、回血 25%、形态同步（build 包 e 字段 + flags 高位） */
+  applyEvolution(P, path) {
+    path = clamp(path | 0, 0, 2);
+    if (P.evoTier >= 3) return null;
+    P.evoTier++; P.evoPath = path; P.evoCounts[path]++;
+    this.recalc(P); P.ver++;
+    this.heal(P, P.maxHp * 0.25);
+    P.inv = Math.max(P.inv, 1.2);
+    const d = evolutionOf(P.char).dirs[path];
+    this.emit([22, P.id, r1(P.x), r1(P.z), P.evoTier, path]);   // FX22 进化：光柱+飘字（render）+ 横幅（game）
+    if (this.onBuild) this.onBuild(P);
+    return d;
+  }
   pick(pid, i) {
     const P = this.pm.get(pid); if (!P || !P.choosing) return;
-    const key = P.offer[i] || P.offer[0];
-    P.choosing = false; P.offer = null; P.chestLuck = 0;
-    if (key) this.give(P, key);
+    const kind = P.offerKind;
+    const key = P.offer[i] != null ? P.offer[i] : P.offer[0];
+    P.choosing = false; P.offer = null; P.offerHint = null; P.chestLuck = 0; P.offerKind = 'card';
+    if (kind === 'evo') this.applyEvolution(P, key);
+    else if (key) this.give(P, key);
   }
   reroll(pid) {
-    const P = this.pm.get(pid); if (!P || !P.choosing || P.rerolls <= 0) return;
+    const P = this.pm.get(pid); if (!P || !P.choosing || P.offerKind === 'evo' || P.rerolls <= 0) return;   // 进化不可刷新
     P.rerolls--; P.offer = this.makeOffer(P); P.offerT = Math.max(P.offerT, 8);
     if (this.onOffer) this.onOffer(P);
   }
   skip(pid) {
     const P = this.pm.get(pid); if (!P || !P.choosing) return;
-    P.choosing = false; P.offer = null; P.chestLuck = 0;
+    if (P.offerKind === 'evo') { this.pick(pid, 0); return; }   // 进化不可跳过：跳过=选第一方向
+    P.choosing = false; P.offer = null; P.offerHint = null; P.chestLuck = 0;
     this.heal(P, P.maxHp * 0.15); this.addXp(P.st.xpMul > 0 ? this.need * 0.05 : 0);
   }
 
@@ -508,7 +883,7 @@ export class Sim {
           s.x += (dx / d) * sp * dt; s.z += (dz / d) * sp * dt;
           if (d < 1 || s.age > 7) done = true;
         }
-        this.near(s.x, s.z, s.r, (E) => { if (s.hit.has(E.id)) return; s.hit.add(E.id); this.hurt(E, s.dmg, s.by, 'phys', { kb: 0.8, x: s.x, z: s.z }); });
+        this.near(s.x, s.z, s.r, (E) => { if (s.hit.has(E.id)) return; s.hit.add(E.id); this.hurt(E, s.dmg, s.by, 'phys', { kb: 0.8, x: s.x, z: s.z, aura: 'wind' }); });
       } else if (s.k === 4) {
         const t = Math.min(1, s.age / s.out);
         s.x = s.x0 + Math.cos(s.a) * s.dist * t; s.z = s.z0 + Math.sin(s.a) * s.dist * t; s.y = 24 * t * (1 - t);
@@ -523,7 +898,7 @@ export class Sim {
         this.near(s.x, s.z, s.r, (E) => {
           if (done || (s.hit && s.hit.has(E.id))) return;
           if (s.k === 6) { this.explode(s); done = true; return; }
-          this.hurt(E, s.dmg, s.by, s.k === 5 ? 'summon' : 'phys', { x: s.x, z: s.z, summon: s.k === 5, kb: 0.5 });
+          this.hurt(E, s.dmg, s.by, s.k === 5 ? 'summon' : 'phys', { x: s.x, z: s.z, summon: s.k === 5, kb: 0.5, aura: s.k === 3 ? 'wind' : null });
           if (s.pierce > 0) { s.pierce--; s.hit.add(E.id); } else done = true;
         });
       }
@@ -555,7 +930,7 @@ export class Sim {
         Z.tk -= dt;
         if (Z.tk <= 0) {
           Z.tk = 0.5;
-          this.near(Z.x, Z.z, Z.r, (E) => { if (Z.k === 2) { E.poiT = 3; E.poiD = Math.max(E.poiD, Z.dps); } this.hurt(E, Z.dps * 0.5, Z.by, Z.k === 2 ? 'poison' : 'fire', DOT); });
+          this.near(Z.x, Z.z, Z.r, (E) => { if (Z.k === 2) { E.poiT = 3; E.poiD = Math.max(E.poiD, Z.dps); } const ze = Z.k === 2 ? 'poison' : 'fire'; this.teamReact(E, Z.by, ze, Z.dps * 0.5); this.hurt(E, Z.dps * 0.5, Z.by, ze, DOT); });
         }
       }
       Z.t -= dt;
@@ -566,11 +941,13 @@ export class Sim {
   /* ------------------------------------------------------------ 主循环 */
   step(dt) {
     if (this.over) return;
-    const H = this.pm.get(this.hostId);
-    if (H && H.choosing) { H.offerT -= dt; if (H.offerT <= 0) this.pick(H.id, 0); return; }   // 房主（或单人玩家）选卡：世界暂停，20 秒自动选第一张兜底
     if (this.paused) return;
+    // 选卡不暂停世界（房主直连与服务器模式统一）：选卡中玩家无敌且不被索敌（targets/hurtPlayer 已排除），
+    // 其他人继续打；选卡超时在 stepPlayers 里自动选第一张。hostPause 字段保留兼容，不再暂停。
     this.time += dt; this.tick++;
-    for (const P of this.players) if (!P.gone && P.alive && !P.choosing && P.pending > 0) this.openOffer(P);
+    if (this.streakT > 0) { this.streakT -= dt; if (this.streakT <= 0) { this.streakT = 0; this.streak = 0; } }   // 连杀窗口超时清零
+    this.stepEvents(dt);
+    for (const P of this.players) if (!P.gone && !P.away && P.alive && !P.choosing && (P.pending > 0 || P.pendingEvo > 0)) this.openOffer(P);   // 托管中不新开选卡/进化，回来再选
     this.director(dt);
     this.rebuild();
     this.stepPlayers(dt);
@@ -579,6 +956,8 @@ export class Sim {
     this.stepBullets(dt);
     this.stepZones(dt);
     this.stepGems(dt);
+    this.stepScene(dt);
+    if (this.xpBuffT > 0) this.xpBuffT -= dt;
     let j = 0;
     for (let i = 0; i < this.enemies.length; i++) { const E = this.enemies[i]; if (!E.dead) { this.em.set(E.id, E); this.enemies[j++] = E; } else this.em.delete(E.id); }
     this.enemies.length = j;
@@ -612,6 +991,8 @@ export class Sim {
       if (P.blinkCd > 0) P.blinkCd -= dt;
       if (P.purifyT > 0) P.purifyT -= dt;
       if (P.revCd > 0) P.revCd -= dt;
+      if (P.starT > 0) P.starT -= dt;
+      if (P.speedT > 0) P.speedT -= dt;
       if (!P.alive) {
         if (!P.dead) {   // 倒地：流血倒计时，归零即阵亡（只有「复活队友」能救起）
           P.downT -= dt;
@@ -619,7 +1000,8 @@ export class Sim {
         }
         continue;
       }
-      if (P.choosing) { P.chT = 0; P.chId = 0; P.offerT -= dt; if (P.offerT <= 0) this.pick(P.id, 0); continue; }
+      if (P.choosing) { P.chT = 0; P.chId = 0; P.inv = Math.max(P.inv, 0.5); P.offerT -= dt; if (P.offerT <= 0) this.pick(P.id, 0); continue; }   // 选卡中：无敌 + 不被索敌，超时自动选第一张
+      if (P.away) { P.mx = 0; P.mz = 0; continue; }   // 托管：站立不动、武器不开火（下方武器循环一并跳过）
       this.stepRevive(P, dt);
       if (!P.isHost && this.time - P.lastIn > 0.6) { P.mx = 0; P.mz = 0; }
       const st = P.st;
@@ -640,7 +1022,7 @@ export class Sim {
         }
       } else {
         const l = Math.hypot(P.mx, P.mz);
-        if (l > 0.05) { const k = 1 / Math.max(1, l); P.x += P.mx * k * st.speed * dt; P.z += P.mz * k * st.speed * dt; P.fx = P.mx / l; P.fz = P.mz / l; }
+        if (l > 0.05) { const k = (1 / Math.max(1, l)) * (P.starT > 0 || P.speedT > 0 ? 1.35 : 1); P.x += P.mx * k * st.speed * dt; P.z += P.mz * k * st.speed * dt; P.fx = P.mx / l; P.fz = P.mz / l; }
       }
       for (const o of DECOR) {
         const dx = P.x - o.x, dz = P.z - o.z, rr = o.r + 0.45, d2 = dx * dx + dz * dz;
@@ -682,13 +1064,15 @@ export class Sim {
         if (E.dotT <= 0) { E.dotT = 0.5; if (E.by && E.dotAcc > 0) this.hurt(E, E.dotAcc, E.by, E.poiT > 0 ? 'poison' : 'fire', DOT); E.dotAcc = 0; }
         if (E.dead) continue;
       }
+      if (E.mark && E.mark.until <= this.time) E.mark = null;   // 标记过期清除
+      if (E.vulnT && E.vulnT <= this.time) { E.vulnT = 0; E.vulnMul = 1; }
       if (E.slowT > 0) E.slowT -= dt; else E.slowA = 0;
       if (E.frzT > 0) { E.frzT -= dt; continue; }
       if (E.stunT > 0) { E.stunT -= dt; continue; }
       if (!tg.length) continue;
       E.tgT -= dt;
       let T = E.tgT > 0 ? this.pm.get(E.tg) : null;
-      if (!T || !T.alive || T.choosing || T.gone) { T = this.nearestPlayer(E); E.tg = T ? T.id : 0; E.tgT = 0.6 + this.rnd() * 0.4; }
+      if (!T || !T.alive || T.away || T.choosing || T.gone) { T = this.nearestPlayer(E); E.tg = T ? T.id : 0; E.tgT = 0.6 + this.rnd() * 0.4; }
       if (!T) continue;
       const dx = T.x - E.x, dz = T.z - E.z, dist = Math.hypot(dx, dz) || 0.001, d = ENEMIES[E.type];
       let sp = E.spd * (E.slowT > 0 ? 1 - Math.min(0.9, E.slowA) : 1), mvx = dx / dist, mvz = dz / dist, hold = false;
@@ -696,7 +1080,7 @@ export class Sim {
       else if (d.range) {
         if (dist < d.range * 0.6) { mvx = -mvx; mvz = -mvz; } else if (dist < d.range) sp = 0;
         E.shT -= dt;
-        if (E.shT <= 0 && dist < d.range + 2 && E.age > 1) { E.shT = d.shootCd; this.bullet(E.x, E.z, Math.atan2(dz, dx), d.bs, d.bdmg * (1 + 0.12 * m), 0); }
+        if (E.shT <= 0 && dist < d.range + 2 && E.age > 1) { E.shT = d.shootCd; this.bullet(E.x, E.z, Math.atan2(dz, dx), d.bs, d.bdmg * enemyScale(m, this.diff).dmgTime, 0); }
       }
       let px = 0, pz = 0;
       this.near(E.x, E.z, E.r + 0.2, (O, ox, oz) => { if (O === E || O.boss) return; const dd = Math.hypot(ox, oz) || 0.01, ov = E.r + O.r - dd; if (ov > 0) { px -= (ox / dd) * ov; pz -= (oz / dd) * ov; } });
@@ -732,7 +1116,7 @@ export class Sim {
       this.emit([2, r1(E.x), r1(E.z), 3.5, 4]);
     } else {
       const n = 14, off = E.n * 0.35 + this.time;
-      for (let i = 0; i < n; i++) this.bullet(E.x, E.z, off + (i * TAU) / n, 6.5, 8 * (1 + 0.12 * m), 1);
+      for (let i = 0; i < n; i++) this.bullet(E.x, E.z, off + (i * TAU) / n, 6.5, 8 * enemyScale(m, this.diff).dmgTime, 1);
     }
     return false;
   }
@@ -759,9 +1143,14 @@ export class Sim {
     const ps = this.targets();
     for (let i = this.gems.length - 1; i >= 0; i--) {
       const g = this.gems[i];
+      if (g.life > 0) { g.life -= dt; if (g.life <= 0) { this.gems[i] = this.gems[this.gems.length - 1]; this.gems.pop(); continue; } }
       let T = null, bd = 1e9;
       for (const P of ps) { const d = Math.hypot(P.x - g.x, P.z - g.z); if (d < bd) { bd = d; T = P; } }
       if (!T) continue;
+      if (g.v < 0 && g.v !== -3) {                 // 道具：不被磁铁吸，原地浮动，走到 0.9 米内才拾取
+        if (bd < PICK_R) { this.collect(g, T); this.gems[i] = this.gems[this.gems.length - 1]; this.gems.pop(); }
+        continue;
+      }
       if (g.m || bd < T.st.magnet) {
         g.m = 1;
         if (bd < 0.9) { this.collect(g, T); this.gems[i] = this.gems[this.gems.length - 1]; this.gems.pop(); continue; }
@@ -772,8 +1161,8 @@ export class Sim {
 
   /* ------------------------------------------------------------ 输出：渲染帧 / 网络快照 / 构筑 */
   writeFrame(F) {
-    F.ms = this.time * 1000; F.ps = this.paused ? 2 : this.players.length > 1 && this.pm.get(this.hostId) && this.pm.get(this.hostId).choosing ? 1 : 0;
-    F.go = this.over ? (this.win ? 2 : 1) : 0; F.lv[0] = this.level; F.lv[1] = this.xp; F.lv[2] = this.need; F.kl = this.kills; F.gd = this.gold;
+    F.ms = this.time * 1000; F.ps = this.paused ? 2 : 0;   // 选卡不再暂停，ps=1 已废弃
+    F.go = this.over ? (this.win ? 2 : 1) : 0; F.lv[0] = this.level; F.lv[1] = this.xp; F.lv[2] = this.need; F.lv[3] = Math.max(0, Math.ceil(this.xpBuffT)); F.lv[4] = this.streak; F.kl = this.kills; F.gd = this.gold;
     F.bo = this.boss && !this.boss.dead ? [this.boss.id, Math.ceil(this.boss.hp), Math.ceil(this.boss.maxHp), this.boss.type] : null;
     let a = buf(F, 'P', this.players.length, 10), n = 0;
     for (const p of this.players) {
@@ -815,8 +1204,9 @@ export class Sim {
     const H = this.pm.get(this.hostId);
     const s = {
       t: 's', k: this.tick, ms: Math.round(this.time * 1000),
-      ps: this.paused ? 2 : H && H.choosing && this.players.length > 1 ? 1 : 0,
-      go: this.over ? (this.win ? 2 : 1) : 0, lv: [this.level, Math.round(this.xp), this.need], kl: this.kills, gd: this.gold,
+      ps: this.paused ? 2 : 0,
+      go: this.over ? (this.win ? 2 : 1) : 0, lv: [this.level, Math.round(this.xp), this.need, Math.max(0, Math.ceil(this.xpBuffT)), this.streak], kl: this.kills, gd: this.gold,
+      st: { ...this.stats }, af: this.affix,   // st：结算 / 成就判定用的本局统计；af：每日挑战词缀 id
     };
     s.P = []; for (const p of this.players) { if (p.gone) continue; s.P.push([p.id, q(p.x), q(p.z), Math.ceil(p.hp), p.maxHp, Math.ceil(p.shield), pflags(p), Math.round(Math.atan2(p.fz, p.fx) * 100), Math.round(p.st.speed * 10), p.char]); }
     s.E = []; for (const E of this.enemies) { if (E.dead) continue; s.E.push([E.id, E.type, q(E.x), q(E.z), Math.ceil(E.hp), eflags(E)]); }
@@ -837,8 +1227,12 @@ export class Sim {
 export const PF_BLEED = 32, PF_CHANNEL = 64;
 export const pfDownT = (f) => (f >> 16) & 63;
 export const pfChan = (f) => (f >> 8) & 127;
+export const pfEvoTier = (f) => (f >> 22) & 3;          // bit22–23 进化阶 0–3
+export const pfEvoPath = (f) => (((f >> 7) & 1) | (((f >> 15) & 1) << 1)) - 1;   // 方向+1 拆 bit7+bit15：帧缓冲是 Float32，flags 必须 <2^24 否则存活位被舍入吃掉
 function pflags(p) {
   let f = (p.alive ? 1 : 0) | (p.choosing ? 2 : 0) | (p.dashT > 0 ? 4 : 0) | (p.shield > 0 ? 8 : 0) | (p.inv > 0 ? 16 : 0);
+  const pc = ((p.evoPath | 0) + 1) & 3;
+  f |= ((p.evoTier | 0) & 3) << 22 | (pc & 1) << 7 | ((pc >> 1) & 1) << 15;   // 进化形态随快照/小包/主机帧同步（flags<2^24，Float32 精确）
   if (!p.alive && !p.dead) f |= PF_BLEED | (clamp(Math.ceil(p.downT), 0, 63) << 16);
   else if (p.chT > 0) f |= PF_CHANNEL | (clamp(Math.floor((p.chT / REVIVE.channel(p.st.reviveMate || 1)) * 100), 1, 99) << 8);
   return f;
@@ -847,7 +1241,7 @@ function eflags(E) { return (E.elite ? 1 : 0) | (E.boss ? 2 : 0) | (E.frzT > 0 ?
 
 /* 客户端把快照解码进帧缓冲（主机渲染与客户端渲染走同一条路径） */
 export function decodeSnapshot(m, F) {
-  F.ms = m.ms; F.ps = m.ps; F.go = m.go; F.lv[0] = m.lv[0]; F.lv[1] = m.lv[1]; F.lv[2] = m.lv[2]; F.kl = m.kl; F.gd = m.gd || 0; F.bo = m.bo || null;
+  F.ms = m.ms; F.ps = m.ps; F.go = m.go; F.lv[0] = m.lv[0]; F.lv[1] = m.lv[1]; F.lv[2] = m.lv[2]; F.lv[3] = m.lv[3] || 0; F.lv[4] = m.lv[4] || 0; F.kl = m.kl; F.gd = m.gd || 0; F.bo = m.bo || null;
   let a = buf(F, 'P', m.P.length, 10), n = 0;
   for (const p of m.P) { a[n] = p[0]; a[n + 1] = p[1]; a[n + 2] = p[2]; a[n + 3] = p[3]; a[n + 4] = p[4]; a[n + 5] = p[5]; a[n + 6] = p[6]; a[n + 7] = p[7] / 100; a[n + 8] = p[8] / 10; a[n + 9] = p[9]; n += 10; }
   F.nP = m.P.length;
@@ -959,9 +1353,14 @@ const WTICK = {
   },
 
   boomerang(S, P, w, s, dt) {
-    w.t -= dt; if (w.t > 0) return; w.t = s.cd;
-    const base = Math.atan2(P.fz, P.fx), n = s.n, out = 0.75 * s.dur, sp = 14 * s.speed;
-    for (let i = 0; i < n; i++) S.shot(2, P.x, P.z, { a: base + (i - (n - 1) / 2) * 0.4, sp, dmg: s.dmg, r: (s.ev ? 1.7 : 0.85) * s.area, life: 9, by: P, pierce: 99, out, orbit: s.ev ? out * sp : 0 });
+    w.t -= dt; if (w.t > 0) return;
+    // 自动索敌（游侠 bug 修复）：朝最近敌人投掷，不再只朝面朝方向——风筝走位时也能打中身后怪。
+    // 索敌半径 13×范围；无目标时短暂重试，不空扔浪费冷却。射程约 11 米（旧约 7.9 米）。
+    const T = S.nearest(P.x, P.z, 13 * s.area);
+    if (!T) { w.t = 0.25; return; }
+    w.t = s.cd;
+    const base = Math.atan2(T.z - P.z, T.x - P.x), n = s.n, sp = 16 * s.speed, out = (11 * s.area) / sp * Math.sqrt(s.dur);
+    for (let i = 0; i < n; i++) S.shot(2, P.x, P.z, { a: base + (i - (n - 1) / 2) * 0.35, sp, dmg: s.dmg, r: (s.ev ? 1.7 : 0.85) * s.area, life: 9, by: P, pierce: 99, out, orbit: s.ev ? out * sp : 0 });
     S.emit([7, P.id, 7, r1(P.x), r1(P.z)]);
   },
 
@@ -1041,8 +1440,8 @@ const WTICK = {
       if (d > stop) { const sp = (E ? 7.5 : 6) * s.speed; u.x += (dx / d) * sp * dt; u.z += (dz / d) * sp * dt; }
       if (E && d < E.r + 1.3 && S.time >= u.cd) {
         u.cd = S.time + s.cd;
-        if (s.ev) S.near(E.x, E.z, 2.2 * s.area, (O) => S.hurt(O, s.dmg, P, 'summon', { kb: 1, summon: true, x: u.x, z: u.z }));
-        else S.hurt(E, s.dmg, P, 'summon', { kb: 1.2, summon: true, x: u.x, z: u.z });
+        if (s.ev) S.near(E.x, E.z, 2.2 * s.area, (O) => S.hurt(O, s.dmg, P, 'summon', { kb: 1, summon: true, x: u.x, z: u.z, aura: 'water' }));
+        else S.hurt(E, s.dmg, P, 'summon', { kb: 1.2, summon: true, x: u.x, z: u.z, aura: 'water' });
       }
     }
   },

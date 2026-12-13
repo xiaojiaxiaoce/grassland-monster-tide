@@ -12,7 +12,7 @@ const mk = (diff, seed = 7) => new Sim({ players: [{ id: 1, name: 't', char: 0 }
 const run = (diff, sec) => {
   const s = mk(diff, 99), P = s.players[0];
   P.weapons = []; P.inv = 1e9;
-  for (let i = 0; i < sec * 60; i++) s.step(STEP);
+  for (let i = 0; i < sec * 60; i++) { s.step(STEP); if (P.choosing) s.pick(P.id, 0); }   // 选卡不暂停世界：立刻选掉，避免单人选卡期间无索敌目标停刷
   return s.enemies.length;
 };
 // 连杀 200000 只腐尸，数掉出来的金币（同一随机种子，各难度随机序列一致）

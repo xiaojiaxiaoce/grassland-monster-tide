@@ -129,20 +129,20 @@ class WS {
     console.log('— WebSocket / 房间 —');
     const a = await new WS().connect();
     ok('RFC6455 握手 101 + 正确的 Sec-WebSocket-Accept', a.open);
-    a.send({ t: 'hello' });
+    a.send({ t: 'hello', ver: '20261213-9' });
     const wa = await a.next('welcome');
     ok('hello → welcome（分配 id 与重连 token）', wa && wa.id > 0 && wa.token);
     a.send({ t: 'ping', ts: 123 });
     ok('应用层 ping → pong', (await a.next('pong')).ts === 123);
     a.ping();
     ok('WebSocket ping 帧 → pong 帧', (await a.next('#pong')) !== null);
-    a.send({ t: 'create', name: '<b>房主' });
+    a.send({ t: 'create', name: '<b>房主', mode: 'host' });
     const room = await a.next('room');
     ok('创建房间得到 5 位房间码', /^[A-Z0-9]{5}$/.test(room.code), room.code);
     ok('房主默认已准备', room.players.length === 1 && room.host === wa.id && room.players[0].ready && room.players[0].name === 'b房主');
 
     const b = await new WS().connect();
-    b.send({ t: 'hello' });
+    b.send({ t: 'hello', ver: '20261213-9' });
     const wb = await b.next('welcome');
     b.send({ t: 'join', code: room.code.toLowerCase(), name: '队友B' });
     const rb = await b.next('room'), ra = await a.next('room');
@@ -155,7 +155,7 @@ class WS {
     await a.next('room'); await b.next('room');
 
     const c = await new WS().connect();
-    c.send({ t: 'hello' }); await c.next('welcome');
+    c.send({ t: 'hello', ver: '20261213-9' }); await c.next('welcome');
     c.send({ t: 'join', code: 'ZZZZZ' });
     ok('错误房间码返回 err', !!(await c.next('err')));
     b.send({ t: 'start' });
@@ -194,7 +194,7 @@ class WS {
     const g = await a.next('gone');
     ok('队友掉线：通知房主并保留位置', g && g.id === wb.id && !g.host);
     const b2 = await new WS().connect();
-    b2.send({ t: 'hello', token: tk });
+    b2.send({ t: 'hello', ver: '20261213-9', token: tk });
     await b2.next('welcome');
     b2.send({ t: 'join', code: room.code });
     const rj = await b2.next('room'), bk = await a.next('back');
@@ -207,7 +207,7 @@ class WS {
     b2.q.length = 0;   // 清掉上一轮（队友重连时）残留的 back
     ok('房主掉线：通知队友并保留重连窗口', gh && gh.host && gh.id === wa.id);
     const a2 = await new WS().connect();
-    a2.send({ t: 'hello', token: ta });
+    a2.send({ t: 'hello', ver: '20261213-9', token: ta });
     await a2.next('welcome');
     a2.send({ t: 'join', code: room.code });
     const rj2 = await a2.next('room'), bk2 = await b2.next('back');
@@ -218,13 +218,13 @@ class WS {
     c.destroy(); b2.destroy(); a2.destroy();
 
     // 语音信令（WebRTC offer / answer / ICE）：只在同一房间内点对点转发
-    const v1 = await new WS().connect(); v1.send({ t: 'hello' }); const w1 = await v1.next('welcome');
+    const v1 = await new WS().connect(); v1.send({ t: 'hello', ver: '20261213-9' }); const w1 = await v1.next('welcome');
     v1.send({ t: 'create', name: 'V1' }); const rv1 = await v1.next('room');
-    const v2 = await new WS().connect(); v2.send({ t: 'hello' }); const w2 = await v2.next('welcome');
+    const v2 = await new WS().connect(); v2.send({ t: 'hello', ver: '20261213-9' }); const w2 = await v2.next('welcome');
     v2.send({ t: 'join', code: rv1.code }); await v2.next('room'); await v1.next('room');
-    const v3 = await new WS().connect(); v3.send({ t: 'hello' }); const w3 = await v3.next('welcome');
+    const v3 = await new WS().connect(); v3.send({ t: 'hello', ver: '20261213-9' }); const w3 = await v3.next('welcome');
     v3.send({ t: 'join', code: rv1.code }); await v3.next('room'); await v1.next('room'); await v2.next('room');
-    const z = await new WS().connect(); z.send({ t: 'hello' }); const wz = await z.next('welcome');
+    const z = await new WS().connect(); z.send({ t: 'hello', ver: '20261213-9' }); const wz = await z.next('welcome');
     z.send({ t: 'create', name: 'Z' }); await z.next('room');
     v1.send({ t: 'rtc', to: w2.id, data: { k: 'o', gen: 1, sdp: { type: 'offer', sdp: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n' } } });
     const o2 = await v2.next('rtc');
@@ -243,7 +243,7 @@ class WS {
     ok('跨房间发送被拒（本房间收不到）', (await v1.next('rtc', 400)) === null);
     v1.send({ t: 'rtc', to: w2.id, data: { k: 'x', gen: 1 } });
     ok('非 offer/answer/candidate 的信令被丢弃', (await v2.next('rtc', 300)) === null);
-    const v4 = await new WS().connect(); v4.send({ t: 'hello' }); await v4.next('welcome');
+    const v4 = await new WS().connect(); v4.send({ t: 'hello', ver: '20261213-9' }); await v4.next('welcome');
     v4.send({ t: 'rtc', to: w1.id, data: { k: 'o', gen: 1, sdp: { type: 'offer', sdp: 'v=0' } } });
     ok('不在房间内的连接不能发信令', (await v1.next('rtc', 300)) === null);
     v1.destroy(); v2.destroy(); v3.destroy(); z.destroy(); v4.destroy();
@@ -254,9 +254,9 @@ class WS {
     let out2 = '';
     srv2.stdout.on('data', (d) => { out2 += d; });
     for (let i = 0; i < 60 && !out2.includes('已启动'); i++) await sleep(100);
-    const d = await new WS(P2).connect(); d.send({ t: 'hello' }); await d.next('welcome');
-    d.send({ t: 'create', name: 'D' }); const r2 = await d.next('room');
-    const e = await new WS(P2).connect(); e.send({ t: 'hello' }); await e.next('welcome');
+    const d = await new WS(P2).connect(); d.send({ t: 'hello', ver: '20261213-9' }); await d.next('welcome');
+    d.send({ t: 'create', name: 'D', mode: 'host' }); const r2 = await d.next('room');
+    const e = await new WS(P2).connect(); e.send({ t: 'hello', ver: '20261213-9' }); await e.next('welcome');
     e.send({ t: 'join', code: r2.code }); await e.next('room'); await d.next('room');
     d.send({ t: 'start' }); await d.next('start'); await e.next('start');
     d.destroy();
@@ -269,11 +269,11 @@ class WS {
     const rFull = await e.next('room');
     const extra = [], xs = [];
     for (let i = 0; i < 3; i++) {
-      const x = await new WS(P2).connect(); x.send({ t: 'hello' }); await x.next('welcome');
+      const x = await new WS(P2).connect(); x.send({ t: 'hello', ver: '20261213-9' }); await x.next('welcome');
       x.send({ t: 'join', code: rFull.code }); extra.push(await x.next('room')); xs.push(x);
     }
     ok('房间可容纳 4 人', extra[2] && extra[2].players.length === 4 && extra[2].code === rFull.code);
-    const x5 = await new WS(P2).connect(); x5.send({ t: 'hello' }); await x5.next('welcome');
+    const x5 = await new WS(P2).connect(); x5.send({ t: 'hello', ver: '20261213-9' }); await x5.next('welcome');
     x5.send({ t: 'join', code: rFull.code });
     const full = await x5.next('err');
     ok('第 5 人被拒绝（房间已满）', !!full && /已满/.test(full.m));

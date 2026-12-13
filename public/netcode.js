@@ -9,7 +9,7 @@ export const SNAP_MS = 1000 / SNAP_HZ;
 export const INTERP_MS = 100;              // 插值延迟：渲染时间落后最新快照的时间
 export const INPUT_HZ = 30;                // 输入发送上限（方向变化立即发送，不变时最多 30Hz）
 export const INPUT_MS = 1000 / INPUT_HZ;
-export const KEY_EVERY = 20;               // 每 20 份快照（1 秒）发一条完整关键帧，防止两端缓存漂移
+export const KEY_EVERY = 60;               // 关键帧间隔拉长（原20@30Hz=0.66s一发大包）               // 每 20 份快照（1 秒）发一条完整关键帧，防止两端缓存漂移
 export const SNAP_ERR = 4;                 // 预测误差超过这个距离（米）直接对齐，否则平滑拉回
 export const LEAD_TOL = 0.2;               // 移动时输入在途造成的正常领先量（秒 × 速度）不校正，避免匀速跑时被「橡皮筋」拖慢
 export const STILL_TOL = 0.25;             // 站立时只容忍这么点误差
@@ -100,6 +100,18 @@ export class InterpBuffer {
       if (aP) for (let j = 0; j < a.nP; j++) { const t = j * SP; if (aP[t] === bP[s]) { oP[k + 1] = aP[t + 1] + (bP[s + 1] - aP[t + 1]) * al; oP[k + 2] = aP[t + 2] + (bP[s + 2] - aP[t + 2]) * al; break; } }
     }
     o.nP = b.nP;
+    // 外推：快照迟到（缓冲耗尽）时按最近两帧速度继续推远程玩家/敌人，最多 300ms，不站桩
+    const ageMs = (nowMs || 0) - newest.at;
+    if (a && b === newest && ageMs > 60) {
+      const ext = Math.min(ageMs - 60, 300) / 1000, span = Math.max(1, b.ms - a.ms) / 1000;
+      for (let i = 0, k = 0; i < b.nP; i++, k += SP) {
+        const s = i * SP;
+        for (let j = 0; j < a.nP; j++) { const t = j * SP; if (aP[t] === bP[s]) {
+          let vx = (bP[s + 1] - aP[t + 1]) / span, vz = (bP[s + 2] - aP[t + 2]) / span;
+          const sp = Math.hypot(vx, vz); if (sp > 14) { vx *= 14 / sp; vz *= 14 / sp; }
+          oP[k + 1] += vx * ext; oP[k + 2] += vz * ext; break; } }
+      }
+    }
 
     // 敌人（按 id 匹配；新出现 / 消失的按较新一份处理）
     const bE = b.E, idx = this.idx; idx.clear();
@@ -111,6 +123,15 @@ export class InterpBuffer {
       if (j !== undefined) { const t = j * SE; oE[k + 2] = a.E[t + 2] + (bE[s + 2] - a.E[t + 2]) * al; oE[k + 3] = a.E[t + 3] + (bE[s + 3] - a.E[t + 3]) * al; }
     }
     o.nE = b.nE;
+    if (a && b === newest && ageMs > 60) {
+      const ext = Math.min(ageMs - 60, 300) / 1000, span = Math.max(1, b.ms - a.ms) / 1000;
+      for (let i = 0, k = 0; i < b.nE; i++, k += SE) {
+        const j = idx.get(bE[k]); if (j === undefined) continue; const t = j * SE;
+        let vx = (bE[k + 2] - a.E[t + 2]) / span, vz = (bE[k + 3] - a.E[t + 3]) / span;
+        const sp = Math.hypot(vx, vz); if (sp > 10) { vx *= 10 / sp; vz *= 10 / sp; }
+        oE[k + 2] += vx * ext; oE[k + 3] += vz * ext;
+      }
+    }
 
     // 弹幕 / 武器飞弹 / 法阵 / 召唤物：按下标匹配，位移过大（说明下标错位）就退回较新一份
     o.B = lerpIdx(o.B, b.B, a ? a.B : null, b.nB, a ? a.nB : 0, SB, al, 0, 1, 2, 3);
@@ -153,7 +174,21 @@ const TOP = ['ps', 'go', 'lv', 'kl', 'gd'];
 export function newSlimState() { return { n: 0, top: {}, P: new Map(), E: new Map(), U: new Map(), G: [] }; }
 
 /* 输入完整快照 s，输出精简快照（不修改 s）。st 为主机端缓存 */
-export function slimSnapshot(s, st) {
+export function slimSnapshot(s, st, view) {
+  // 兴趣管理：view={x,z,r} 时只同步半径内实体（玩家全发）；远处敌人/弹幕/宝石不占带宽
+  if (view) {
+    const r2 = view.r * view.r, near = (x, z) => { const dx = x - view.x, dz = z - view.z; return dx * dx + dz * dz <= r2; };
+    s = Object.assign({}, s, {
+      E: s.E.filter((e) => near(e[2], e[3])),
+      B: s.B.filter((b) => near(b[0], b[1])).sort((a, b) => ((a[0]-view.x)**2+(a[1]-view.z)**2) - ((b[0]-view.x)**2+(b[1]-view.z)**2)).slice(0, 140),
+      J: s.J.filter((j) => near(j[1], j[2])),
+      Z: s.Z.filter((z) => near(z[1], z[2])),
+      U: s.U.filter((u) => near(u[2], u[3])),
+      G: s.G.filter((g) => near(g[0], g[1])),
+      F: s.F.filter((f) => typeof f[1] !== 'number' || typeof f[2] !== 'number' || near(f[1], f[2])),
+    });
+    st.viewG = true;
+  }
   const key = st.n++ % KEY_EVERY === 0;
   const o = { t: 's', k: s.k, ms: s.ms, f: key ? 1 : 0 };
   for (const f of TOP) {
@@ -172,7 +207,7 @@ export function slimSnapshot(s, st) {
   // 敌人：type / hp / flags 不变时只发 id 与坐标
   const em = new Map();
   o.E = s.E.map((e) => {
-    const k = (e[1] * 1048576 + e[4]) * 128 + e[5]; em.set(e[0], k);
+    const k = (e[1] * 1048576 + (e[4] >> 4)) * 128 + e[5];   // hp 按 16 分桶：小掉血不触发全量记录 em.set(e[0], k);
     if (!key && st.E.get(e[0]) === k) return [e[0], e[2], e[3]];
     return e;
   });
@@ -187,12 +222,12 @@ export function slimSnapshot(s, st) {
   st.U = um;
   // 宝石：静止的宝石不重发，只发有变化 / 新增的下标
   const G = s.G, pg = st.G, g = [];
-  for (let i = 0; i < G.length; i++) {
+  if (st.viewG) { st.gemN = (st.gemN || 0) + 1; if (st.gemN % 3 === 1 || key) { for (let i = 0; i < G.length; i++) g.push([i, G[i][0], G[i][1], G[i][2]]); o.G = g; o.nG = G.length; } else { o.G = []; o.nG = -1; } }
+  for (let i = 0; !st.viewG && i < G.length; i++) {
     const k = Math.round(G[i][0] * 100) * 1e8 + Math.round(G[i][1] * 100) * 1e4 + Math.round(G[i][2] * 10);
     if (key || i >= pg.length || pg[i] !== k) { g.push([i, G[i][0], G[i][1], G[i][2]]); pg[i] = k; }
   }
-  pg.length = G.length;
-  o.G = g; o.nG = G.length;
+  if (!st.viewG) { pg.length = G.length; o.G = g; o.nG = G.length; }
   // 弹幕 / 飞弹：位置两位小数，速度与高度一位小数
   o.B = s.B.map((b) => [b[0], b[1], r1(b[2]), r1(b[3]), b[4]]);
   o.J = s.J.map((j) => [j[0], j[1], j[2], r1(j[3]), r1(j[4]), r1(j[5])]);
@@ -229,7 +264,7 @@ export function unslimSnapshot(m, st) {
     const c = st.U.get(u[0]);
     return c ? [u[0], c[1], u[1], u[2], u[3], c[5]] : [u[0], 0, u[1], u[2], u[3], 0];
   });
-  const G = st.G, n = m.nG === undefined ? G.length : m.nG;
+  const G = st.G, n = m.nG === undefined || m.nG < 0 ? G.length : m.nG;
   for (const g of m.G) G[g[0]] = [g[1], g[2], g[3]];
   G.length = n;
   for (let i = 0; i < n; i++) if (!G[i]) G[i] = [0, 0, 0];   // 兜底：正常不会缺

@@ -161,6 +161,7 @@ h2::after { content: ""; display: block; width: 46px; height: 3px; margin: 8px a
 .btn.warn { background: linear-gradient(180deg, #f08a3c, #d9641a); color: #fff; text-shadow: 0 1px 0 rgba(0, 0, 0, .18); box-shadow: var(--sh2); }
 .btn.warn:active { transform: translateY(1px) scale(.98); background: linear-gradient(180deg, #d9641a, #b9500f); box-shadow: inset 0 2px 4px rgba(0, 0, 0, .28); }
 .btn.sm { width: auto; padding: 8px 14px; font-size: 13px; letter-spacing: .1em; text-indent: 0; }
+.btn small { margin-left: 2px; font-size: 11px; font-weight: 600; letter-spacing: .02em; text-indent: 0; color: var(--mute); }
 .btn[disabled] { opacity: .45; pointer-events: none; box-shadow: none; }
 .btn:focus-visible, .ib:focus-visible, .act:focus-visible, .ch:focus-visible, .card:focus-visible, .segb:focus-visible { outline: 2px solid var(--grass-d); outline-offset: 2px; }
 .stack { display: flex; flex-direction: column; gap: 10px; width: min(100%, 340px); }
@@ -220,12 +221,16 @@ input[type=range] { accent-color: var(--grass); }
 #charsel .go { margin-top: 12px; width: min(100%, 560px); }
 
 /* 大厅 */
-#lobby .mem { display: flex; align-items: center; gap: 8px; padding: 9px 10px; background: rgba(27, 42, 18, .06); border-left: 3px solid var(--cc, var(--hair)); border-radius: 10px; font-size: 14px; }
+#lobby .mem { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 9px 10px; background: rgba(27, 42, 18, .06); border-left: 3px solid var(--cc, var(--hair)); border-radius: 10px; font-size: 14px; }
 #lobby .mem + .mem { margin-top: 6px; }
 #lobby .mem i { width: 10px; height: 10px; border-radius: 50%; background: #9aa890; flex: none; }
 #lobby .mem.rdy i { background: #2fae2a; box-shadow: 0 0 0 3px rgba(47, 174, 42, .22); }
 #lobby .mem em { font-style: normal; font-size: 11px; color: var(--mute); }
-#lobby .mem .st { margin-left: auto; font-size: 12px; color: var(--mute); }
+#lobby .mem .st { margin-left: auto; font-size: 12px; color: var(--mute); white-space: nowrap; }
+#lobby .mem .dcst { flex-basis: 100%; padding-left: 18px; font-size: 11px; font-weight: 600; color: var(--mute); white-space: nowrap; }
+#lobby .mem .dcst.ok { color: var(--grass-d); }
+#lobby .mem .dcst.bad { color: var(--ember); }
+#lobby .mem b { white-space: nowrap; }
 
 /* 选卡 */
 #cards { justify-content: center; gap: 10px; }
@@ -252,6 +257,7 @@ input[type=range] { accent-color: var(--grass); }
 .card .cd em { font-style: normal; font-weight: 800; color: #1c8b2e; }
 .card .cd em.dn { color: var(--bad); }
 .card .chips { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
+.card .tg.btg { letter-spacing: .02em; } .card .tg.btg.on { border-color: color-mix(in srgb, var(--tc) 72%, #fff); font-weight: 800; }
 .card .tg { padding: 1px 7px; font-size: 10px; font-weight: 700; border-radius: 6px; background: color-mix(in srgb, var(--tc) 16%, #fff); border: 1px solid color-mix(in srgb, var(--tc) 42%, #fff); color: color-mix(in srgb, var(--tc) 62%, #1b2a12); }
 .card .cs { margin-top: 6px; padding: 5px 14px 0 0; border-top: 1px dashed var(--line); font-size: 10px; line-height: 1.4; font-weight: 600; color: #8a5a00; }
 .card .cs:empty { display: none; }
@@ -288,12 +294,54 @@ input[type=range] { accent-color: var(--grass); }
 /* 结算 / 设置 */
 #over .big { font-size: clamp(34px, 10vw, 60px); font-weight: 900; letter-spacing: .3em; text-indent: .3em; color: var(--ink); text-shadow: 0 0 12px #fff, 0 2px 4px #fff; }
 #over .big.win { color: var(--gold); } #over .big.lose { color: var(--bad); }
-#over table { width: 100%; margin: 14px 0; border-collapse: collapse; font-size: 13px; }
-#over td { padding: 6px 4px; border-bottom: 1px solid var(--line); } #over td:nth-child(n+2) { text-align: right; font-weight: 600; }
+#over table { width: 100%; margin: 14px 0; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
+#over td { padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; line-height: 1.55; }
+#over td:first-child { width: 92px; color: var(--mute); font-weight: 600; overflow-wrap: anywhere; }
+#over td:nth-child(n+2) { text-align: right; font-weight: 600; overflow-wrap: anywhere; }
+/* 难度：名称醒目 + 小号倍率同一行（不换行，412px 窄屏也放得下） */
+#over .odiff .odname { font-size: 15px; font-weight: 800; color: var(--ink); }
+#over .odiff .odmul { display: inline-block; margin-left: 8px; font-size: 12px; font-weight: 600; color: var(--mute); white-space: nowrap; }
+/* 幸存者：标签列固定宽度、姓名与角色分两行；武器 / 技能逐个不拆行，顿号跟在上一项后面 */
+#over .opl b { display: block; color: var(--ink); }
+#over .opl .oc { display: block; font-size: 12px; font-weight: 500; }
+#over .ow { display: inline-block; white-space: nowrap; }
+/* 结算：新纪录 / 流派构成 / 新成就 */
+#over .nr { display: inline-block; margin-left: 4px; padding: 0 6px; font-size: 11px; font-weight: 800; color: #fff; background: linear-gradient(180deg, #f0a53c, #d9641a); border-radius: 6px; white-space: nowrap; }
+#over .ob { display: inline-block; padding: 1px 7px; border-radius: 6px; font-weight: 700; background: color-mix(in srgb, var(--bc) 16%, #fff); border-left: 2px solid var(--bc); white-space: nowrap; }
+#over .oach td { color: var(--gold); }
+#over .oa { display: inline-block; font-weight: 800; white-space: nowrap; }
+#over .oa i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: linear-gradient(180deg, #f0b93c, #d9641a); box-shadow: 0 0 0 2px rgba(176, 122, 0, .25); }
+/* HUD：双倍经验 / 连杀 */
+#buffs { position: absolute; left: calc(8px + var(--sl)); bottom: calc(44px + var(--sb)); display: flex; flex-direction: column; align-items: flex-start; gap: 5px; pointer-events: none; }
+#buffs span { padding: 4px 12px; font-size: 13px; font-weight: 800; letter-spacing: .08em; white-space: nowrap; border: 1px solid transparent; border-radius: 999px; box-shadow: var(--sh1); }
+#xp2 { color: #0b5aa8; background: rgba(214, 240, 255, .92); }
+#streak { color: #fff; background: linear-gradient(180deg, #ff8a3c, #d93a1a); text-shadow: 0 1px 0 rgba(0, 0, 0, .25); animation: skrdy .75s ease-out 1; }
+/* 选卡：推荐角标 + 流派倾向条 */
+.card.rec { border-color: color-mix(in srgb, var(--ic) 60%, #fff); }
+.card .ct .recb { padding: 1px 6px; font-size: 10px; font-weight: 800; letter-spacing: .06em; color: #fff; background: linear-gradient(180deg, #49ad39, #2f8a26); border-radius: 6px; }
+#build .bptop { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 7px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+#build .bptop b { font-size: 14px; font-weight: 800; color: color-mix(in srgb, var(--bc, var(--grass-d)) 62%, #1b2a12); }
+#build .bptop span { color: var(--ink2); font-weight: 600; }
+#build .bptop i { font-style: normal; margin-left: auto; color: var(--mute); }
+#build .bptop .bprec { flex-basis: 100%; color: var(--mute); font-weight: 500; }
+#chint { margin-top: 2px; font-size: 12px; font-weight: 700; color: #8a5a00; text-shadow: 0 0 6px #fff; min-height: 0; }
+#chint:empty { display: none; }
+/* 主菜单：每日挑战 */
+#dailyInfo { text-align: center; font-size: 12px; color: var(--ink2); text-shadow: 0 0 4px #fff, 0 1px 2px #fff; }
+#dailyInfo b { color: var(--ember); font-weight: 800; }
+#dailyInfo i { font-style: normal; color: var(--grass-d); font-weight: 700; }
+#bDaily.done { color: var(--mute); }
+/* 图鉴：成就 */
+#codex .achno { opacity: .62; }
+#codex .achon b { color: var(--gold); }
+#over .ow:not(:last-child)::after { content: "、"; }
+/* 队友请求再来一局时房主按钮的提示高亮 */
+#over .btn.pulse { animation: oagain 1s ease-in-out 3; box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold, #e8b93a) 70%, transparent), var(--sh2); }
+@keyframes oagain { 50% { transform: scale(1.03); } }
 .ch .sw{overflow:hidden}.ch .sw img{width:100%;height:100%;object-fit:cover;display:block}.sw2 { position: relative; width: 46px; height: 26px; border-radius: 13px; background: rgba(27, 42, 18, .22); flex: none; transition: background .15s; }
 .sw2::after { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: var(--sh1); transition: transform .15s; }
 .sw2.on { background: var(--grass); } .sw2.on::after { transform: translateX(20px); }
-#toast { position: absolute; left: 50%; top: calc(70px + var(--st)); transform: translateX(-50%); max-width: 86vw; padding: 9px 16px; background: #fff; border: 1px solid transparent; border-radius: var(--r); box-shadow: var(--sh3); color: var(--ink); font-size: 13px; font-weight: 600; text-align: center; z-index: 50; pointer-events: none; }
+#toast { position: absolute; left: 50%; top: calc(100px + var(--st)); transform: translateX(-50%); max-width: 86vw; padding: 9px 16px; background: #fff; border: 1px solid transparent; border-radius: var(--r); box-shadow: var(--sh3); color: var(--ink); font-size: 13px; font-weight: 600; text-align: center; z-index: 50; pointer-events: none; }
 #load { position: absolute; inset: 0; display: grid; place-items: center; background: linear-gradient(180deg, var(--sky), #cfeaff 62%, #e4f6d6); z-index: 99; text-align: center; padding: 24px; line-height: 1.8; }
 #load b { font-size: 30px; font-weight: 900; letter-spacing: .3em; text-indent: .3em; color: #1f5a16; }
 /* 悬停只在真正有指针悬停能力的设备上生效 */
@@ -312,9 +360,17 @@ input[type=range] { accent-color: var(--grass); }
 }
 @media (prefers-reduced-motion: reduce) { .card.r-epic, .card.r-legend, #vig.on { animation: none; } }
 
-/* 语音：麦克风按钮（默认静音）与说话指示 */
-.micbtn.on { color: #fff; background: linear-gradient(180deg, #49ad39, #2f8a26); }
+/* 语音：麦克风按钮（默认静音）与说话指示：带文字标签，开麦绿色 + 光圈，自己说话时脉冲 */
+.micbtn { width: auto; padding: 0 10px; gap: 5px; }
+.micbtn .miclab { font-size: 12px; font-weight: 800; letter-spacing: .04em; white-space: nowrap; }
+.micbtn.on { color: #fff; background: linear-gradient(180deg, #49ad39, #2f8a26); box-shadow: 0 0 0 2px rgba(73, 173, 57, .45), var(--sh1); }
+.micbtn.spkbtn { animation: micpulse .5s ease-in-out infinite alternate; }
+@keyframes micpulse { to { box-shadow: 0 0 0 6px rgba(73, 173, 57, .25), var(--sh1); transform: scale(1.06); } }
 .micbtn .sl { display: block; } .micbtn.on .sl { display: none; }
+@media (prefers-reduced-motion: reduce) { .micbtn.spkbtn { animation: none; } }
+/* 结算：分支构成小签 */
+#over .obr { display: inline-block; margin: 0 0 3px 5px; padding: 1px 7px; border-radius: 6px; font-size: 12px; font-weight: 700; background: rgba(27, 42, 18, .08); white-space: nowrap; }
+#over .obr.evo { color: #8a5a00; background: linear-gradient(180deg, #ffe9a8, #ffd866); }
 .spk::before { content: ""; flex: none; width: 14px; height: 14px; background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232fae2a' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M4 10v4M9 6v12M15 8v8M20 10v4'/%3E%3C/svg%3E"); animation: vwave .45s ease-in-out infinite alternate; }
 @keyframes vwave { to { transform: scaleY(1.4); } }
 .nm.spk { color: #b8ff9a; font-weight: 800; } .nm.spk::before { display: inline-block; vertical-align: -2px; margin: 0 4px 0 0; }
@@ -335,6 +391,7 @@ input[type=range] { accent-color: var(--grass); }
     <div id="tr"><span id="kills">击杀 0</span><button class="ib" id="pausebtn" aria-label="暂停"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button></div>
   </div>
   <div id="boss" class="hide"><span id="bossn"></span><div class="bb"><div class="bf" id="bossf"></div></div></div>
+  <div id="buffs"><span id="xp2" class="hide"></span><span id="streak" class="hide"></span></div>
   <div id="banner"></div>
   <div id="note" class="hide"></div>
   <div id="skhud" class="hide"><div class="skrow" id="skrow"></div><div class="skws" id="skws"></div></div>
@@ -349,6 +406,8 @@ input[type=range] { accent-color: var(--grass); }
   <footer>
     <div class="stack">
       <button class="btn pri" id="bSolo">单人开始</button>
+      <button class="btn" id="bDaily">每日挑战</button>
+      <div id="dailyInfo"></div>
       <button class="btn" id="bCoop">联机合作</button>
       <div class="row"><button class="btn grow" id="bCodex">图鉴</button><button class="btn grow" id="bSet">设置</button></div>
     </div>
@@ -380,6 +439,12 @@ input[type=range] { accent-color: var(--grass); }
       <input class="field" id="pname" maxlength="12" placeholder="你的名字" autocomplete="off">
       <button class="btn pri" id="bCreate">创建房间</button>
       <div class="row"><input class="field grow" id="jcode" maxlength="6" placeholder="房间码" autocomplete="off" autocapitalize="characters" style="text-transform:uppercase"><button class="btn sm" id="bJoin">加入</button></div>
+      <div class="row"><span class="grow">联机模式</span><div class="seg" id="modeSeg" role="group" aria-label="联机模式">
+        <button class="segb on" data-m="auto" type="button" aria-pressed="true">自动直连</button>
+        <button class="segb" data-m="server" type="button" aria-pressed="false">服务器</button>
+        <button class="segb" data-m="host" type="button" aria-pressed="false">房主模拟</button>
+      </div></div>
+      <div class="muted" id="fbHint" style="font-size:12px;line-height:1.5">自动直连（推荐）：开局前检测与队友的打洞，直连通则房主模拟+点对点低延迟，不通自动走服务器。直连时房主掉线整局结束。</div>
     </div>
     <div class="muted" id="lerr" style="margin-top:10px;color:var(--bad)"></div>
     <button class="btn sm" id="bLBack" style="width:100%;margin-top:10px">返回</button>
@@ -387,6 +452,7 @@ input[type=range] { accent-color: var(--grass); }
   <div class="panel hide" id="lroom">
     <div class="muted" style="text-align:center">房间码</div>
     <div class="code" id="rcode" style="text-align:center"></div>
+    <div class="muted" id="lmode" style="text-align:center;font-size:12px;margin-top:2px"></div>
     <div id="mems" style="margin:12px 0"></div>
     <div class="stack" style="width:100%">
       <div class="row"><span class="grow dlab">难度</span><div class="seg" id="ldseg" role="group" aria-label="难度"></div></div>
@@ -400,7 +466,7 @@ input[type=range] { accent-color: var(--grass); }
 </div>
 
 <div id="cards" class="screen dim hide">
-  <div class="ttl"><b id="cttl">升级</b><div id="csub"></div></div>
+  <div class="ttl"><b id="cttl">升级</b><div id="csub"></div><div id="chint"></div></div>
   <div id="crow"></div>
   <div id="cact"><button class="btn" id="bReroll">刷新</button><button class="btn" id="bSkip">跳过</button></div>
   <div id="build"></div>
@@ -422,6 +488,8 @@ input[type=range] { accent-color: var(--grass); }
   <div class="panel">
     <div class="row"><span class="grow">音效</span><button class="sw2" id="sSnd" aria-label="音效开关"></button></div>
     <div class="row"><span class="grow">音量</span><input type="range" id="sVol" min="0" max="100" step="5" style="width:46%"></div>
+    <div class="row"><span class="grow">音乐</span><button class="sw2" id="sMus" aria-label="音乐开关"></button></div>
+    <div class="row"><span class="grow">音乐音量</span><input type="range" id="sMusVol" min="0" max="100" step="5" style="width:46%"></div>
     <div class="row"><span class="grow">屏幕震动</span><div class="seg" id="sShkSeg" role="group" aria-label="屏幕震动强度">
       <button class="segb" data-v="off" type="button" aria-pressed="false">关</button>
       <button class="segb on" data-v="weak" type="button" aria-pressed="true">弱</button>
@@ -436,7 +504,9 @@ input[type=range] { accent-color: var(--grass); }
     </div></div>
     <div class="row"><span class="grow">画质</span><select class="field" id="sQ" style="width:46%"><option value="auto">自动降档</option><option value="high">高</option><option value="mid">中</option><option value="low">低</option></select></div>
     <div class="row"><span class="grow">帧率过低时自动降档</span><span class="muted" id="sInfo"></span></div>
-    <div class="row"><button class="btn grow" id="bFull">全屏</button><button class="btn grow pri" id="bSetBack">完成</button></div>
+    <div class="row"><span class="grow">网络诊断</span><span class="muted" id="sDiag">点「检测」查看边缘节点</span><button class="btn sm" id="bDiag">检测</button></div>
+    <div class="row"><button class="btn sm grow" id="sTut">重置新手引导</button><button class="btn sm grow" id="bFull">全屏</button></div>
+    <div class="row"><button class="btn grow pri" id="bSetBack">完成</button></div>
   </div>
 </div>
 
@@ -462,6 +532,6 @@ window.addEventListener('error', function (e) {
 }, true);
 setTimeout(function () { var l = document.getElementById('load'); if (l && !l.classList.contains('hide')) document.getElementById('loadm').textContent = '载入较慢…请稍候'; }, 12000);
 </script>
-<script type="module" src="game.js"></script>
+<script type="module" src="game.js?v=20261213-9"></script>
 </body>
 </html>

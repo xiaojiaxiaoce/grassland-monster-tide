@@ -65,7 +65,7 @@ ok('预设里没有小怪死亡 / 闪电链 / 普通爆炸', !('kill' in SHAKE_P
   const calls = [...src.matchAll(/this\.shake\('([a-z]+)'/g)].map((x) => x[1]);
   const others = [...src.matchAll(/this\.shake\((?!'[a-z]+')/g)].length;
   ok('所有 shake 调用点都用登记过的事件名', calls.length >= 3 && others === 0 && calls.every((k) => k in SHAKE_PRESETS), calls.join(', '));
-  const dim = src.match(/clamp\(1 - load \/ \(cap \* 2\.2\), (0\.\d+), 1\) \* (0\.\d+)/);
+  const dim = src.match(/clamp\(1 - load \/ \(cap \* [\d.]+\), (0\.\d+), 1\) \* (0\.\d+)/);   // batch5 视觉线改 1.85 系数+负载收缩，断言只看下限乘积
   ok('叠加层最多时单层亮度压到 40% 以下', !!dim && +dim[1] * +dim[2] <= 0.4, dim ? (dim[1] * dim[2]).toFixed(2) : '未找到');
   ok('叠加层数量按画质档位封顶', /this\.pcap >= 900 \? 40 : this\.pcap >= 600 \? 28 : 18/.test(src));
 }

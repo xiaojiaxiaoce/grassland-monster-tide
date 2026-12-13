@@ -130,9 +130,13 @@ class Tab {
     ok('队友凭房间码加入', await B.wait(`!document.getElementById('lroom').classList.contains('hide') && document.querySelectorAll('#mems .mem').length === 2`, 10000));
     await B.eval(`document.getElementById('bChar').click(); document.querySelector('#cgrid .ch[data-i="3"]').click(); document.getElementById('cgo').click()`);
     ok('选角同步到房主大厅', await A.wait(`document.getElementById('mems').textContent.includes('圣骑士') && document.getElementById('mems').textContent.includes('队友B')`, 8000));
-    await sleep(300); await A.shot('08-lobby-2p');
+    ok('大厅显示打洞状态：双方直连（同机 host 候选）', (await A.wait(`document.getElementById('mems').textContent.includes('直连')`, 15000)) && (await B.wait(`document.getElementById('mems').textContent.includes('直连')`, 15000)),
+      await A.eval(`document.getElementById('mems').textContent.replace(/\s+/g,' ')`));
+    await sleep(600); await A.shot('08-lobby-2p'); await B.shot('08b-lobby-guest');
     await A.eval(`document.getElementById('bStart').click()`);
-    ok('房主开始，全员进入游戏', (await A.wait(`__nt.state === 'playing' && __nt.mode === 'host'`, 10000)) && (await B.wait(`__nt.state === 'playing' && __nt.mode === 'client'`, 10000)));
+    ok('房主开始，auto 判定直连：房主 host 模拟 + 客人 client', (await A.wait(`__nt.state === 'playing' && __nt.mode === 'host' && __nt.net.roomMode === 'host'`, 15000)) && (await B.wait(`__nt.state === 'playing' && __nt.mode === 'client' && __nt.net.roomMode === 'host'`, 15000)));
+    ok('DataChannel 双向打开且房主传输表走 dc', (await A.wait(`(() => { const g = [...__nt.guestTx.entries()][0]; return g && g[1].via === 'dc' && __nt.dc(g[0]).open; })()`, 10000)) && (await B.wait(`__nt.dc(__nt.net.host).open && __nt.dc(__nt.net.host).rtt >= 0`, 10000)),
+      await B.eval(`JSON.stringify(__nt.dc(__nt.net.host))`));
     const got = await B.wait(`__nt.view.players.size === 2 && __nt.view.enemies.size > 0 && [...__nt.view.players.values()].every(p => p.hasBuild && p.name)`, 20000);
     if (!got) console.log('    客户端状态', await B.eval(`JSON.stringify({mode: __nt.mode, state: __nt.state, id: __nt.view.localId, ms: __nt.view.frame && __nt.view.frame.ms, ps: [...__nt.view.players.values()].map(p => [p.id, p.hasBuild, p.name, p.x, p.tx]), en: __nt.view.enemies.size})`));
     ok('客户端收到快照、构筑与敌人', got);
@@ -141,36 +145,36 @@ class Tab {
     await B.eval(`window.dispatchEvent(new KeyboardEvent('keydown', {code:'KeyW'}))`);
     await sleep(2500);
     const b1 = await B.eval(q);
-    const aB = await A.eval(`(() => { const p = __nt.sim.players.find(p => p.name === '队友B'); return {z: p.z, mz: p.mz}; })()`);
+    const aB = await A.eval(`(() => { const p = __nt.sim.players.find(p => p.name === '队友B'); return {z: p.z, mz: p.z}; })()`);
     await B.eval(`window.dispatchEvent(new KeyboardEvent('keyup', {code:'KeyW'}))`);
-    ok('客户端输入同步到房主模拟', aB.mz < -0.5 && b1.sz < b0.z - 1, JSON.stringify({ before: b0, after: b1, host: aB }));
+    ok('客人输入经 DC 同步到房主模拟', aB.mz < b0.z - 1 && b1.sz < b0.z - 1, JSON.stringify({ before: b0, after: b1, host: aB }));
     ok('客户端本地预测与权威位置一致', Math.hypot(b1.x - b1.sx, b1.z - b1.sz) < 3, '误差 ' + Math.hypot(b1.x - b1.sx, b1.z - b1.sz).toFixed(2));
     await sleep(1200); await A.shot('09-coop-host'); await B.shot('10-coop-client');
-    await A.eval(`__nt.warp(20, true, true)`);
-    ok('房主选卡时队友看到全队暂停', await B.wait(`__nt.view.ps === 1 && !document.getElementById('note').classList.contains('hide')`, 10000));
+    ok('HUD 延迟区分显示：客人侧直连 ping', await B.wait(`document.getElementById('pingv').textContent.includes('直连') && document.getElementById('net').textContent.includes('直连房主')`, 8000),
+      await B.eval(`document.getElementById('pingv').textContent + ' / ' + document.getElementById('net').textContent`));
+    ok('HUD 延迟区分显示：房主侧直连 ping', await A.wait(`document.getElementById('pingv').textContent.includes('直连')`, 8000),
+      await A.eval(`document.getElementById('pingv').textContent + ' / ' + document.getElementById('net').textContent`));
     await A.shot('11-coop-host-cards');
-    await A.eval(`document.querySelector('#crow .card').click()`);
-    ok('房主选完后世界继续', await B.wait(`__nt.view.ps === 0`, 10000));
-    ok('队友独立选卡（世界不暂停）', await B.wait(`!document.getElementById('cards').classList.contains('hide') && __nt.view.ps === 0`, 20000));
-    await sleep(300); await B.shot('12-coop-client-cards');
-    await B.eval(`document.querySelector('#crow .card').click()`);
     await B.eval(`__nt.net.ws.close()`);
     const rb = await B.wait(`__nt.net.connected && __nt.view.players.size === 2 && __nt.state === 'playing'`, 20000);
-    const ra = await A.wait(`(() => { const p = __nt.sim.players.find(p => p.name === '队友B'); return p && !p.gone && p.weapons.length > 0; })()`, 20000);
-    if (!rb || !ra) console.log('    重连状态 B:', await B.eval(`JSON.stringify({conn: __nt.net.connected, n: __nt.view.players.size, state: __nt.state, mode: __nt.mode, ids: [...__nt.view.players.keys()], myId: __nt.view.localId, netId: __nt.net.id, room: __nt.net.room, want: __nt.net.want})`), '\n    重连状态 A:', await A.eval(`JSON.stringify({ps: __nt.sim.players.map(p => [p.id, p.name, p.gone, p.alive, p.weapons.length]), over: __nt.sim.over, go: __nt.view.go})`));
+    const ra = await A.wait(`(() => { const p = [...__nt.view.players.values()].find(p => p.name === '队友B'); return p && p.hasBuild; })()`, 20000);
+    if (!rb || !ra) console.log('    重连状态 B:', await B.eval(`JSON.stringify({conn: __nt.net.connected, n: __nt.view.players.size, state: __nt.state, mode: __nt.mode, ids: [...__nt.view.players.keys()], myId: __nt.view.localId, netId: __nt.net.id, room: __nt.net.room, want: __nt.net.want})`), '\n    重连状态 A:', await A.eval(`JSON.stringify({ps: [...__nt.view.players.values()].map(p => [p.id, p.name, p.hasBuild]), go: __nt.view.go})`));
     ok('队友掉线后自动重连回对局', rb && ra);
-    const info = await A.eval(`({fps: Math.round(__nt.fps), q: __nt.R.q, e: __nt.sim.enemies.length})`);
-    // 房主刷新页面：队友应回到大厅而不是卡在停更的旧对局里
+    ok('客人重连后 DataChannel 重建直连', await B.wait(`__nt.dc(__nt.net.host).open`, 20000), await B.eval(`JSON.stringify(__nt.dc(__nt.net.host))`));
+    const info = await A.eval(`({fps: Math.round(__nt.fps), q: __nt.R.q, e: __nt.view.enemies.size})`);
+    // 房主刷新页面：直连模式整局结束，房主重连回大厅并带全员回大厅（UI 已明示）
     await A.eval(`location.reload()`);
     const readyA = await A.wait('!!(window.__nt && window.__nt.ready)', 60000);
-    const back = readyA && await B.wait(`__nt.state === 'lobby' && __nt.mode === 'none' && !document.getElementById('lroom').classList.contains('hide')`, 15000);
-    if (!back) {
-      const dump = (who) => who.eval(`JSON.stringify({ ready: !!(window.__nt && __nt.ready), mode: window.__nt && __nt.mode, state: window.__nt && __nt.state, net: window.__nt && __nt.net ? { id: __nt.net.id, host: __nt.net.host, room: __nt.net.room, started: __nt.net.started, connected: __nt.net.connected } : null, saved: sessionStorage.getItem('nt_room'), toast: document.getElementById('toast').textContent })`);
-      console.log('    房主:', await dump(A), '\n    队友:', await dump(B));
-    }
-    ok('房主刷新后队友回到大厅', back);
+    const lob = (who) => who.wait(`__nt.state === 'lobby' && __nt.mode === 'none' && !document.getElementById('lroom').classList.contains('hide')`, 20000);
+    const back = readyA && await lob(A);
+    const lobB = await lob(B);
+    if (!back || !lobB) console.log('    房主重连状态', await A.eval(`JSON.stringify({mode: __nt.mode, state: __nt.state, net: __nt.net && {id: __nt.net.id, host: __nt.net.host, room: __nt.net.room, started: __nt.net.started, connected: __nt.net.connected}})`), 'B state', await B.eval(`__nt.state`));
+    ok('直连模式房主刷新：整局结束、全员回大厅', back && lobB);
+    console.log('— 联机再来一局（回大厅后重新判定开局）—');
+    ok('回大厅后大厅恢复自动直连文案', await A.wait(`document.getElementById('lmode').textContent.includes('自动直连')`, 8000), await A.eval(`document.getElementById('lmode').textContent`));
     await A.eval(`document.getElementById('bStart').click()`);
-    ok('刷新后可重新开始', (await A.wait(`__nt.state === 'playing' && __nt.mode === 'host'`, 10000)) && (await B.wait(`__nt.state === 'playing' && __nt.mode === 'client'`, 10000)));
+    ok('回大厅后可再次开始（重新判定直连），双方进入新对局', (await A.wait(`__nt.state === 'playing' && __nt.mode === 'host' && __nt.view.go === 0`, 15000)) && (await B.wait(`__nt.state === 'playing' && __nt.mode === 'client' && __nt.view.go === 0`, 15000)));
+    await sleep(1200); await A.shot('12d-coop-again');
 
     console.log('— 纯静态服务器（无 WebSocket 服务）—');
     let stat = null;

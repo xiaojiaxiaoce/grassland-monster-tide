@@ -23,7 +23,7 @@ let bad = 0, total = 0;
 for (const f of files) {
   const src = fs.readFileSync(path.join(dir, f), 'utf8');
   for (const m of src.matchAll(/import\s*(?:\*\s*as\s*[\w$]+|\{([^}]+)\})\s*from\s*'([^']+)'/g)) {
-    const from = m[2];
+    const from = m[2].split('?')[0];   // 去掉 ?v= 版本查询串
     if (!m[1]) continue;                       // import * as THREE from 'three'
     for (const raw of m[1].split(',')) {
       const name = raw.trim().split(/\s+as\s+/)[0];
